@@ -1,8 +1,10 @@
 #include "core/kernel.h"
 
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 #include "core/common.h"
 #include "hmcsm/version.h"
@@ -15,7 +17,17 @@ Kernel::Kernel(std::string data_dir)
       storage_(data_dir_ + "/hmcsm.db"),
       bus_(),
       registry_(storage_, logger_),
-      supervisor_(logger_) {
+      supervisor_(logger_),
+      management_(storage_, logger_, bus_),
+      http_(),
+      downloader_(data_dir_ + "/cache/downloads", http_, logger_, bus_),
+      sources_(http_),
+      files_(registry_, management_, logger_),
+      settings_(registry_, management_, logger_),
+      backups_(data_dir_, storage_, registry_, logger_, bus_),
+      jobs_(storage_, logger_, bus_) {
+  // 默认 stderr 只输出 warn/error；文件日志仍保留 info。CLI / GUI 可再调整阈值。
+  logger_.set_stderr_level(LogLevel::Warn);
   registry_.reconcile_after_restart();
   logger_.log(LogLevel::Info, "kernel", "kernel initialized",
               [&] {
@@ -72,8 +84,8 @@ json::Value Kernel::instance_status(const std::string& id) {
 void Kernel::delete_instance(const std::string& id) {
   std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
   const Instance instance = registry_.require(id);
+  management_.authorize("instance.delete", id, instance.name);
   registry_.remove(id);
-  storage_.audit("local", "instance.delete", id, "ok", instance.name);
   publish("instance.deleted", id, json::Value::object());
 }
 
@@ -151,6 +163,7 @@ void Kernel::stop_instance(const std::string& id, bool force) {
   }
   registry_.set_status(id, "stopping");
   publish("instance.stopping", id, json::Value::object());
+  if (force) management_.authorize("instance.kill", id);
 
   const bool exited = supervisor_.stop(id, force, 10000);
   if (!exited) {
@@ -162,8 +175,9 @@ void Kernel::stop_instance(const std::string& id, bool force) {
   if (current.has_value() && current->status == "stopping") {
     registry_.set_status(id, "stopped");
   }
-  storage_.audit("local", force ? "instance.kill" : "instance.stop", id, "ok",
-                 force ? "force=true" : "");
+  if (!force) {
+    storage_.audit("local", "instance.stop", id, "ok", "");
+  }
 }
 
 std::string Kernel::instance_logs(const std::string& id, int max_lines) {
@@ -184,6 +198,238 @@ std::string Kernel::instance_logs(const std::string& id, int max_lines) {
     out += lines[i];
   }
   return out;
+}
+
+void Kernel::send_console(const std::string& id, const std::string& line) {
+  const Instance instance = registry_.require(id);
+  if (instance.status != "running" && instance.status != "starting") {
+    throw_error(kErrConflict, "instance is not running (current status: " +
+                                  instance.status + ")");
+  }
+  if (!supervisor_.managed(id)) {
+    throw_error(kErrConflict,
+                "instance is not managed by this kernel process");
+  }
+  const std::string command = line + "\n";
+  std::string detail = line;
+  if (detail.size() > 200) detail = detail.substr(0, 200) + "...";
+  management_.authorize("console.send", id, detail);
+  if (!supervisor_.send(id, command)) {
+    throw_error(kErrProcess, "failed to write to instance stdin");
+  }
+  json::Value payload = json::Value::object();
+  payload.set("line", json::Value(line));
+  publish("instance.console_input", id, std::move(payload), "debug");
+}
+
+json::Value Kernel::submit_download(const json::Value& spec) {
+  if (!spec.is_object()) {
+    throw_error(kErrInvalidArgument, "download spec must be a JSON object");
+  }
+  DownloadSpec request;
+  request.url = spec.get_string("url");
+  request.dest_path =
+      spec.get_string("dest", spec.get_string("dest_path"));
+  request.sha256 = spec.get_string("sha256");
+  request.expected_size = spec.get_int("size", 0);
+  if (request.url.empty()) {
+    throw_error(kErrInvalidArgument, "download url is required");
+  }
+  if (request.dest_path.empty()) {
+    throw_error(kErrInvalidArgument, "download destination is required");
+  }
+  const std::string idempotency_key = spec.get_string("idempotency_key");
+  const int priority = static_cast<int>(spec.get_int("priority", 0));
+  return jobs_.submit("download", "", idempotency_key, priority,
+                      [this, request](JobContext& ctx) {
+                        int last_percent = -1;
+                        const std::string path = downloader_.download(
+                            request,
+                            [&](int64_t now, int64_t total) {
+                              const int64_t base = total > 0 ? total
+                                                              : request.expected_size;
+                              if (base <= 0) return;
+                              const int percent =
+                                  static_cast<int>(now * 100 / base);
+                              if (percent == last_percent) return;
+                              last_percent = percent;
+                              ctx.progress(0.05 + 0.9 * (percent / 100.0),
+                                           "downloading");
+                            },
+                            [&] { return ctx.cancel_requested(); });
+                        json::Value result = json::Value::object();
+                        result.set("path", json::Value(path));
+                        result.set("url", json::Value(request.url));
+                        result.set("sha256", json::Value(request.sha256));
+                        ctx.set_result(std::move(result));
+                        ctx.progress(1.0, "done");
+                      });
+}
+
+json::Value Kernel::create_instance_from_source(const json::Value& spec) {
+  if (!spec.is_object()) {
+    throw_error(kErrInvalidArgument,
+                "create-from-source spec must be a JSON object");
+  }
+  const std::string name = spec.get_string("name");
+  const std::string root_dir =
+      spec.get_string("root_dir", spec.get_string("root"));
+  if (name.empty()) {
+    throw_error(kErrInvalidArgument, "instance name is required");
+  }
+  if (root_dir.empty()) {
+    throw_error(kErrInvalidArgument, "instance root directory is required");
+  }
+  if (storage_.instance_name_exists(name)) {
+    throw_error(kErrConflict, "instance name already exists: " + name);
+  }
+
+  SourceQuery query;
+  query.source = spec.get_string("source", "paper");
+  if (query.source != "paper") {
+    throw_error(kErrInvalidArgument,
+                "M1 instance creation supports source=paper; " + query.source +
+                    " is not a server core source");
+  }
+  query.mc_version =
+      spec.get_string("mc_version", spec.get_string("mc-version"));
+  query.build = spec.get_string("build", "latest");
+  query.java_major =
+      static_cast<int>(spec.get_int("java_major", spec.get_int("java-major", 21)));
+  query.os = spec.get_string("os", "linux");
+  query.arch = spec.get_string("arch", "x64");
+
+  const std::string idempotency_key = spec.get_string("idempotency_key");
+  const int priority = static_cast<int>(spec.get_int("priority", 0));
+  return jobs_.submit(
+      "instance.create_from_source", "", idempotency_key, priority,
+      [this, spec, query](JobContext& ctx) {
+        ctx.progress(0.02, "resolving source");
+        const ResolvedSource resolved = sources_.resolve(query);
+        ctx.check_cancel();
+
+        json::Value create_spec = spec;
+        create_spec.set("name", json::Value(spec.get_string("name")));
+        create_spec.set("root_dir",
+                        json::Value(spec.get_string("root_dir",
+                                                    spec.get_string("root"))));
+        const std::string jar = spec.get_string("jar", "server.jar");
+        create_spec.set("jar", json::Value(jar));
+        const std::filesystem::path destination =
+            std::filesystem::path(create_spec.get_string("root_dir")) / jar;
+
+        DownloadSpec download;
+        download.url = resolved.url;
+        download.dest_path = destination.string();
+        download.sha256 = resolved.sha256;
+        download.expected_size = resolved.size;
+
+        ctx.progress(0.15, "downloading server artifact");
+        int last_percent = -1;
+        const std::string path = downloader_.download(
+            download,
+            [&](int64_t now, int64_t total) {
+              const int64_t base = total > 0 ? total : resolved.size;
+              if (base <= 0) return;
+              const int percent = static_cast<int>(now * 100 / base);
+              if (percent == last_percent) return;
+              last_percent = percent;
+              ctx.progress(0.15 + 0.7 * (percent / 100.0), "downloading");
+            },
+            [&] { return ctx.cancel_requested(); });
+
+        ctx.progress(0.9, "registering instance");
+        json::Value instance = create_instance(create_spec);
+        json::Value result = json::Value::object();
+        result.set("instance", std::move(instance));
+        result.set("source", resolved.to_json());
+        result.set("artifact", json::Value(path));
+        ctx.set_result(std::move(result));
+        ctx.progress(1.0, "done");
+      });
+}
+
+json::Value Kernel::job_get(const std::string& id) {
+  return jobs_.get(id);
+}
+
+json::Value Kernel::job_list() { return jobs_.list(); }
+
+void Kernel::job_cancel(const std::string& id) {
+  if (!jobs_.cancel(id)) {
+    throw_error(kErrNotFound, "job not found or already finished: " + id);
+  }
+  management_.authorize("job.cancel", id);
+}
+
+json::Value Kernel::settings_get(const std::string& id) {
+  return settings_.get(id);
+}
+
+json::Value Kernel::settings_set(const std::string& id,
+                                 const json::Value& updates) {
+  return settings_.set(id, updates);
+}
+
+json::Value Kernel::files_list(const std::string& id, const std::string& path) {
+  return files_.list(id, path);
+}
+
+std::string Kernel::file_read(const std::string& id, const std::string& path) {
+  return files_.read(id, path);
+}
+
+void Kernel::file_write(const std::string& id, const std::string& path,
+                        const std::string& content) {
+  files_.write(id, path, content);
+}
+
+void Kernel::file_delete(const std::string& id, const std::string& path) {
+  files_.remove(id, path);
+}
+
+json::Value Kernel::create_backup(const std::string& id) {
+  registry_.require(id);
+  management_.authorize("backup.create", id);
+  return jobs_.submit("backup.create", id, "", 0,
+                      [this, id](JobContext& ctx) {
+                        ctx.progress(0.02, "preparing snapshot");
+                        const Instance instance = registry_.require(id);
+                        const bool running = instance.status == "running";
+                        if (running && !supervisor_.managed(id)) {
+                          throw_error(
+                              kErrConflict,
+                              "instance is not managed by this kernel process; "
+                              "stop it before creating a backup");
+                        }
+                        bool save_off_sent = false;
+                        try {
+                          if (running) {
+                            ctx.check_cancel();
+                            supervisor_.send(id, "save-off\n");
+                            supervisor_.send(id, "save-all flush\n");
+                            save_off_sent = true;
+                            ctx.progress(0.1, "quiet period");
+                            for (int i = 0; i < 20; ++i) {
+                              ctx.check_cancel();
+                              std::this_thread::sleep_for(
+                                  std::chrono::milliseconds(100));
+                            }
+                          }
+                          ctx.progress(0.25, "packing files");
+                          json::Value manifest = backups_.create(id);
+                          if (save_off_sent) supervisor_.send(id, "save-on\n");
+                          ctx.set_result(std::move(manifest));
+                          ctx.progress(1.0, "done");
+                        } catch (...) {
+                          if (save_off_sent) supervisor_.send(id, "save-on\n");
+                          throw;
+                        }
+                      });
+}
+
+json::Value Kernel::list_backups(const std::string& id) {
+  return backups_.list(id);
 }
 
 void Kernel::handle_process_exit(const std::string& id, int exit_code,
@@ -235,6 +481,7 @@ void Kernel::handle_process_exit(const std::string& id, int exit_code,
 void Kernel::shutdown() {
   if (shutting_down_.exchange(true)) return;
   logger_.log(LogLevel::Info, "kernel", "kernel shutting down");
+  jobs_.shutdown();
   supervisor_.shutdown();
   bus_.shutdown();
 }

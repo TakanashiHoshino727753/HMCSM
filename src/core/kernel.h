@@ -5,10 +5,18 @@
 #include <string>
 #include <vector>
 
+#include "core/backup.h"
+#include "core/download.h"
 #include "core/event_bus.h"
+#include "core/file_service.h"
+#include "core/http.h"
 #include "core/instance_registry.h"
+#include "core/job.h"
 #include "core/logging.h"
+#include "core/management.h"
 #include "core/process_supervisor.h"
+#include "core/settings_editor.h"
+#include "core/source.h"
 #include "core/storage.h"
 
 namespace hmcsm {
@@ -36,6 +44,23 @@ class Kernel {
   void start_instance(const std::string& id);
   void stop_instance(const std::string& id, bool force);
   std::string instance_logs(const std::string& id, int max_lines);
+  void send_console(const std::string& id, const std::string& line);
+
+  // M1：下载、从源创建、Job、配置、文件与备份。
+  json::Value submit_download(const json::Value& spec);
+  json::Value create_instance_from_source(const json::Value& spec);
+  json::Value job_get(const std::string& id);
+  json::Value job_list();
+  void job_cancel(const std::string& id);
+  json::Value settings_get(const std::string& id);
+  json::Value settings_set(const std::string& id, const json::Value& updates);
+  json::Value files_list(const std::string& id, const std::string& path);
+  std::string file_read(const std::string& id, const std::string& path);
+  void file_write(const std::string& id, const std::string& path,
+                  const std::string& content);
+  void file_delete(const std::string& id, const std::string& path);
+  json::Value create_backup(const std::string& id);
+  json::Value list_backups(const std::string& id);
 
   void shutdown();
 
@@ -51,6 +76,14 @@ class Kernel {
   EventBus bus_;
   InstanceRegistry registry_;
   ProcessSupervisor supervisor_;
+  Management management_;
+  HttpClient http_;
+  DownloadManager downloader_;
+  SourceRegistry sources_;
+  FileService files_;
+  SettingsEditor settings_;
+  BackupManager backups_;
+  JobCenter jobs_;
   std::mutex lifecycle_mu_;
   std::atomic<bool> shutting_down_{false};
 };

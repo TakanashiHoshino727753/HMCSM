@@ -221,6 +221,147 @@ char* hmcsm_instance_logs(hmcsm_kernel* kernel, const char* id,
   });
 }
 
+int hmcsm_instance_console_send(hmcsm_kernel* kernel, const char* id,
+                                const char* line) {
+  return status_result(kernel, [&] {
+    if (id == nullptr || line == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and line are required");
+    }
+    kernel->core->send_console(id, line);
+  });
+}
+
+char* hmcsm_download_submit(hmcsm_kernel* kernel, const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "download spec is required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->submit_download(spec).dump();
+  });
+}
+
+char* hmcsm_instance_create_from_source(hmcsm_kernel* kernel,
+                                        const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "create-from-source spec is required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->create_instance_from_source(spec).dump();
+  });
+}
+
+char* hmcsm_job_list(hmcsm_kernel* kernel) {
+  return string_result(kernel, [&] { return kernel->core->job_list().dump(); });
+}
+
+char* hmcsm_job_get(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "job id is required");
+    }
+    return kernel->core->job_get(id).dump();
+  });
+}
+
+int hmcsm_job_cancel(hmcsm_kernel* kernel, const char* id) {
+  return status_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "job id is required");
+    }
+    kernel->core->job_cancel(id);
+  });
+}
+
+char* hmcsm_instance_properties_get(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->settings_get(id).dump();
+  });
+}
+
+char* hmcsm_instance_properties_set(hmcsm_kernel* kernel, const char* id,
+                                    const char* updates_json) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || updates_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and updates are required");
+    }
+    const hmcsm::json::Value updates =
+        hmcsm::json::Value::parse(updates_json);
+    return kernel->core->settings_set(id, updates).dump();
+  });
+}
+
+char* hmcsm_instance_files(hmcsm_kernel* kernel, const char* id,
+                           const char* relative_path) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core
+        ->files_list(id, relative_path == nullptr ? "" : relative_path)
+        .dump();
+  });
+}
+
+char* hmcsm_instance_file_read(hmcsm_kernel* kernel, const char* id,
+                               const char* relative_path) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || relative_path == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and path are required");
+    }
+    return kernel->core->file_read(id, relative_path);
+  });
+}
+
+int hmcsm_instance_file_write(hmcsm_kernel* kernel, const char* id,
+                              const char* relative_path, const char* content) {
+  return status_result(kernel, [&] {
+    if (id == nullptr || relative_path == nullptr || content == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id, path and content are required");
+    }
+    kernel->core->file_write(id, relative_path, content);
+  });
+}
+
+int hmcsm_instance_file_delete(hmcsm_kernel* kernel, const char* id,
+                               const char* relative_path) {
+  return status_result(kernel, [&] {
+    if (id == nullptr || relative_path == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and path are required");
+    }
+    kernel->core->file_delete(id, relative_path);
+  });
+}
+
+char* hmcsm_backup_create(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->create_backup(id).dump();
+  });
+}
+
+char* hmcsm_backup_list(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->list_backups(id).dump();
+  });
+}
+
 uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel, hmcsm_event_cb callback,
                                void* user_data) {
   if (kernel == nullptr || !kernel->core || callback == nullptr) return 0;

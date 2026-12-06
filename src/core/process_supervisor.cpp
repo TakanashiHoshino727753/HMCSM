@@ -33,7 +33,10 @@ int exit_code_from_wait_status(int status) {
 
 }  // namespace
 
-ProcessSupervisor::ProcessSupervisor(Logger& logger) : logger_(logger) {}
+ProcessSupervisor::ProcessSupervisor(Logger& logger) : logger_(logger) {
+  // 向已退出实例的 stdin 写入时避免 SIGPIPE 终止内核进程。
+  ::signal(SIGPIPE, SIG_IGN);
+}
 
 ProcessSupervisor::~ProcessSupervisor() { shutdown(); }
 
@@ -62,14 +65,15 @@ pid_t ProcessSupervisor::start(const std::string& key,
   }
   if (previous) join_proc(previous);
 
+  int in_pipe[2] = {-1, -1};
   int out_pipe[2] = {-1, -1};
   int err_pipe[2] = {-1, -1};
   int exec_pipe[2] = {-1, -1};
-  if (pipe2(out_pipe, O_CLOEXEC) != 0 || pipe2(err_pipe, O_CLOEXEC) != 0 ||
-      pipe2(exec_pipe, O_CLOEXEC) != 0) {
+  if (pipe2(in_pipe, O_CLOEXEC) != 0 || pipe2(out_pipe, O_CLOEXEC) != 0 ||
+      pipe2(err_pipe, O_CLOEXEC) != 0 || pipe2(exec_pipe, O_CLOEXEC) != 0) {
     const std::string message = std::strerror(errno);
-    for (int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1],
-                   exec_pipe[0], exec_pipe[1]}) {
+    for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1],
+                   err_pipe[0], err_pipe[1], exec_pipe[0], exec_pipe[1]}) {
       if (fd >= 0) close(fd);
     }
     throw_error(kErrProcess, "failed to create pipes: " + message);
@@ -83,8 +87,8 @@ pid_t ProcessSupervisor::start(const std::string& key,
   const pid_t pid = fork();
   if (pid < 0) {
     const std::string message = std::strerror(errno);
-    for (int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1],
-                   exec_pipe[0], exec_pipe[1]}) {
+    for (int fd : {in_pipe[0], in_pipe[1], out_pipe[0], out_pipe[1],
+                   err_pipe[0], err_pipe[1], exec_pipe[0], exec_pipe[1]}) {
       close(fd);
     }
     throw_error(kErrProcess, "fork failed: " + message);
@@ -100,13 +104,11 @@ pid_t ProcessSupervisor::start(const std::string& key,
         _exit(127);
       }
     }
-    const int devnull = open("/dev/null", O_RDONLY);
-    if (devnull >= 0) {
-      dup2(devnull, STDIN_FILENO);
-      close(devnull);
-    }
+    dup2(in_pipe[0], STDIN_FILENO);
     dup2(out_pipe[1], STDOUT_FILENO);
     dup2(err_pipe[1], STDERR_FILENO);
+    close(in_pipe[0]);
+    close(in_pipe[1]);
     close(out_pipe[0]);
     close(out_pipe[1]);
     close(err_pipe[0]);
@@ -119,6 +121,7 @@ pid_t ProcessSupervisor::start(const std::string& key,
   }
 
   // 父进程
+  close(in_pipe[0]);
   close(out_pipe[1]);
   close(err_pipe[1]);
   close(exec_pipe[1]);
@@ -137,6 +140,7 @@ pid_t ProcessSupervisor::start(const std::string& key,
     }
     close(out_pipe[0]);
     close(err_pipe[0]);
+    close(in_pipe[1]);
     throw_error(kErrProcess,
                 "failed to execute '" + argv.front() + "': " +
                     std::strerror(exec_errno));
@@ -144,6 +148,7 @@ pid_t ProcessSupervisor::start(const std::string& key,
 
   auto proc = std::make_shared<Proc>();
   proc->pid = pid;
+  proc->stdin_fd = in_pipe[1];
   {
     std::lock_guard<std::mutex> lock(mu_);
     procs_[key] = proc;
@@ -165,6 +170,13 @@ pid_t ProcessSupervisor::start(const std::string& key,
     kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     proc->done.store(true);
+    {
+      std::lock_guard<std::mutex> lock(proc->stdin_mu);
+      if (proc->stdin_fd >= 0) {
+        close(proc->stdin_fd);
+        proc->stdin_fd = -1;
+      }
+    }
     if (proc->out_reader.joinable()) proc->out_reader.join();
     if (proc->err_reader.joinable()) proc->err_reader.join();
     if (proc->monitor.joinable()) proc->monitor.join();
@@ -256,6 +268,13 @@ void ProcessSupervisor::supervise(const std::shared_ptr<Proc>& proc,
   }
   proc->done.store(true);
   proc->cv.notify_all();
+  {
+    std::lock_guard<std::mutex> lock(proc->stdin_mu);
+    if (proc->stdin_fd >= 0) {
+      close(proc->stdin_fd);
+      proc->stdin_fd = -1;
+    }
+  }
 
   if (proc->out_reader.joinable()) proc->out_reader.join();
   if (proc->err_reader.joinable()) proc->err_reader.join();
@@ -358,6 +377,31 @@ std::optional<pid_t> ProcessSupervisor::pid(const std::string& key) const {
   std::lock_guard<std::mutex> proc_lock(it->second->mu);
   if (it->second->exited) return std::nullopt;
   return it->second->pid;
+}
+
+bool ProcessSupervisor::send(const std::string& key, const std::string& data) {
+  std::shared_ptr<Proc> proc;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = procs_.find(key);
+    if (it == procs_.end()) return false;
+    proc = it->second;
+  }
+  std::lock_guard<std::mutex> lock(proc->stdin_mu);
+  if (proc->stdin_fd < 0 || proc->exited.load()) return false;
+  size_t written = 0;
+  while (written < data.size()) {
+    const ssize_t count =
+        write(proc->stdin_fd, data.data() + written, data.size() - written);
+    if (count < 0) {
+      if (errno == EINTR) continue;
+      close(proc->stdin_fd);
+      proc->stdin_fd = -1;
+      return false;
+    }
+    written += static_cast<size_t>(count);
+  }
+  return true;
 }
 
 void ProcessSupervisor::shutdown() {

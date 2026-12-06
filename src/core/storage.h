@@ -35,6 +35,22 @@ class Storage {
              const std::string& target, const std::string& result,
              const std::string& detail);
 
+  // Job 持久化：记录以 JSON 形式保存，便于后续字段演进。
+  void save_job(const std::string& id, const std::string& type,
+                const std::string& target, const std::string& status,
+                const std::string& idempotency_key, const json::Value& data);
+  std::optional<json::Value> get_job(const std::string& id);
+  std::vector<json::Value> list_jobs(int limit = 100);
+  std::optional<json::Value> find_job_by_idempotency(const std::string& key);
+  // 内核重启后，将遗留的 queued / running 任务标记为 failed。
+  void mark_interrupted_jobs(const std::string& reason);
+
+  // 备份元数据（清单）持久化。
+  void save_backup(const std::string& id, const std::string& instance_id,
+                   int64_t created_at, const json::Value& data);
+  std::vector<json::Value> list_backups(const std::string& instance_id,
+                                        int limit = 100);
+
  private:
   void exec(const std::string& sql);
   void get_instance_locked(const std::string& id, bool include_deleted,

@@ -44,6 +44,9 @@ class ProcessSupervisor {
   bool managed(const std::string& key) const;
   std::optional<pid_t> pid(const std::string& key) const;
 
+  // 向实例 stdin 写入一行命令（自动补换行由调用方决定）。返回 false 表示管道不可用。
+  bool send(const std::string& key, const std::string& data);
+
   // 强制终止所有进程并回收线程。
   void shutdown();
 
@@ -57,6 +60,8 @@ class ProcessSupervisor {
     bool stop_requested = false;
     bool joined = false;
     int exit_code = -1;
+    std::mutex stdin_mu;
+    int stdin_fd = -1;
     std::thread monitor;
     std::thread out_reader;
     std::thread err_reader;

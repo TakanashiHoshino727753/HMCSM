@@ -9,7 +9,7 @@
 namespace hmcsm {
 namespace {
 
-constexpr const char* kSchemaVersion = "1";
+constexpr const char* kSchemaVersion = "2";
 
 class Statement {
  public:
@@ -173,6 +173,29 @@ void Storage::migrate() {
       "detail TEXT NOT NULL DEFAULT '');");
   exec(
       "CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts);");
+  exec(
+      "CREATE TABLE IF NOT EXISTS jobs ("
+      "id TEXT PRIMARY KEY,"
+      "type TEXT NOT NULL,"
+      "target TEXT NOT NULL DEFAULT '',"
+      "status TEXT NOT NULL,"
+      "idempotency_key TEXT NOT NULL DEFAULT '',"
+      "created_at INTEGER NOT NULL,"
+      "data TEXT NOT NULL);");
+  exec(
+      "CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);");
+  exec(
+      "CREATE INDEX IF NOT EXISTS idx_jobs_idempotency "
+      "ON jobs(idempotency_key);");
+  exec(
+      "CREATE TABLE IF NOT EXISTS backups ("
+      "id TEXT PRIMARY KEY,"
+      "instance_id TEXT NOT NULL,"
+      "created_at INTEGER NOT NULL,"
+      "data TEXT NOT NULL);");
+  exec(
+      "CREATE INDEX IF NOT EXISTS idx_backups_instance "
+      "ON backups(instance_id, created_at DESC);");
 
   Statement stmt(db_,
                  "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
@@ -334,6 +357,179 @@ void Storage::audit(const std::string& actor, const std::string& action,
                 std::string("failed to write audit log: ") +
                     sqlite3_errmsg(db_));
   }
+}
+
+void Storage::save_job(const std::string& id, const std::string& type,
+                       const std::string& target, const std::string& status,
+                       const std::string& idempotency_key,
+                       const json::Value& data) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "INSERT INTO jobs(id, type, target, status, idempotency_key, created_at, "
+      "data) VALUES(?,?,?,?,?,?,?) "
+      "ON CONFLICT(id) DO UPDATE SET type=excluded.type, "
+      "target=excluded.target, status=excluded.status, "
+      "idempotency_key=excluded.idempotency_key, data=excluded.data;");
+  stmt.bind_text(1, id);
+  stmt.bind_text(2, type);
+  stmt.bind_text(3, target);
+  stmt.bind_text(4, status);
+  stmt.bind_text(5, idempotency_key);
+  stmt.bind_int64(6, data.get_int("created_at", now_ms()));
+  stmt.bind_text(7, data.dump());
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to persist job: ") + sqlite3_errmsg(db_));
+  }
+}
+
+std::optional<json::Value> Storage::get_job(const std::string& id) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_, "SELECT data FROM jobs WHERE id=? LIMIT 1;");
+  stmt.bind_text(1, id);
+  const int rc = sqlite3_step(stmt.get());
+  if (rc == SQLITE_ROW) {
+    return json::Value::parse(column_text(stmt.get(), 0));
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to read job: ") + sqlite3_errmsg(db_));
+  }
+  return std::nullopt;
+}
+
+std::vector<json::Value> Storage::list_jobs(int limit) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (limit <= 0) limit = 100;
+  Statement stmt(db_, "SELECT data FROM jobs ORDER BY created_at DESC LIMIT ?;");
+  stmt.bind_int(1, limit);
+  std::vector<json::Value> out;
+  int rc = SQLITE_ROW;
+  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    try {
+      out.push_back(json::Value::parse(column_text(stmt.get(), 0)));
+    } catch (const std::exception&) {
+      // 损坏记录跳过，不阻塞任务列表。
+    }
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to list jobs: ") + sqlite3_errmsg(db_));
+  }
+  return out;
+}
+
+std::optional<json::Value> Storage::find_job_by_idempotency(
+    const std::string& key) {
+  if (key.empty()) return std::nullopt;
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "SELECT data FROM jobs WHERE idempotency_key=? ORDER BY created_at DESC "
+      "LIMIT 1;");
+  stmt.bind_text(1, key);
+  const int rc = sqlite3_step(stmt.get());
+  if (rc == SQLITE_ROW) {
+    return json::Value::parse(column_text(stmt.get(), 0));
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage, std::string("failed to lookup job: ") +
+                                 sqlite3_errmsg(db_));
+  }
+  return std::nullopt;
+}
+
+void Storage::mark_interrupted_jobs(const std::string& reason) {
+  std::lock_guard<std::mutex> lock(mu_);
+  struct Row {
+    std::string id;
+    std::string data;
+  };
+  std::vector<Row> rows;
+  {
+    Statement select(
+        db_,
+        "SELECT id, data FROM jobs WHERE status IN ('queued', 'running');");
+    int rc = SQLITE_ROW;
+    while ((rc = sqlite3_step(select.get())) == SQLITE_ROW) {
+      rows.push_back({column_text(select.get(), 0),
+                      column_text(select.get(), 1)});
+    }
+    if (rc != SQLITE_DONE) {
+      throw Error(kErrStorage, std::string("failed to scan jobs: ") +
+                                   sqlite3_errmsg(db_));
+    }
+  }
+  if (rows.empty()) return;
+  Statement update(
+      db_,
+      "UPDATE jobs SET status='failed', data=? WHERE id=?;");
+  const int64_t finished_at = now_ms();
+  for (const auto& row : rows) {
+    json::Value data;
+    try {
+      data = json::Value::parse(row.data);
+    } catch (const std::exception&) {
+      data = json::Value::object();
+    }
+    data.set("status", json::Value("failed"));
+    data.set("error", json::Value(reason));
+    data.set("finished_at", json::Value(finished_at));
+    update.bind_text(1, data.dump());
+    update.bind_text(2, row.id);
+    if (sqlite3_step(update.get()) != SQLITE_DONE) {
+      throw Error(kErrStorage, std::string("failed to update job: ") +
+                                   sqlite3_errmsg(db_));
+    }
+    sqlite3_reset(update.get());
+    sqlite3_clear_bindings(update.get());
+  }
+}
+
+void Storage::save_backup(const std::string& id,
+                          const std::string& instance_id, int64_t created_at,
+                          const json::Value& data) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "INSERT INTO backups(id, instance_id, created_at, data) VALUES(?,?,?,?) "
+      "ON CONFLICT(id) DO UPDATE SET instance_id=excluded.instance_id, "
+      "created_at=excluded.created_at, data=excluded.data;");
+  stmt.bind_text(1, id);
+  stmt.bind_text(2, instance_id);
+  stmt.bind_int64(3, created_at);
+  stmt.bind_text(4, data.dump());
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to persist backup: ") +
+                    sqlite3_errmsg(db_));
+  }
+}
+
+std::vector<json::Value> Storage::list_backups(const std::string& instance_id,
+                                               int limit) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (limit <= 0) limit = 100;
+  Statement stmt(
+      db_,
+      "SELECT data FROM backups WHERE instance_id=? "
+      "ORDER BY created_at DESC LIMIT ?;");
+  stmt.bind_text(1, instance_id);
+  stmt.bind_int(2, limit);
+  std::vector<json::Value> out;
+  int rc = SQLITE_ROW;
+  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    try {
+      out.push_back(json::Value::parse(column_text(stmt.get(), 0)));
+    } catch (const std::exception&) {
+    }
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to list backups: ") + sqlite3_errmsg(db_));
+  }
+  return out;
 }
 
 }  // namespace hmcsm

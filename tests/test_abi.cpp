@@ -6,6 +6,8 @@
 #include <string>
 #include <thread>
 
+#include "core/common.h"
+#include "core/crypto.h"
 #include "core/json.h"
 #include "hmcsm/hmcsm.h"
 #include "test_framework.h"
@@ -64,6 +66,20 @@ bool wait_until(const std::function<bool()>& predicate, int timeout_ms = 5000) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   return predicate();
+}
+
+std::string wait_job(hmcsm_kernel* kernel, const std::string& job_id) {
+  std::string status;
+  wait_until(
+      [&] {
+        UniqueString text(hmcsm_job_get(kernel, job_id.c_str()));
+        if (!text) return true;
+        status = hmcsm::json::Value::parse(text.get()).get_string("status");
+        return status == "succeeded" || status == "failed" ||
+               status == "canceled";
+      },
+      20000);
+  return status;
 }
 
 }  // namespace
@@ -160,6 +176,134 @@ TEST(abi_instance_lifecycle_integration) {
   CHECK_EQ(hmcsm_kernel_last_error_code(kernel), 2);
 
   hmcsm_event_unsubscribe(kernel, subscription);
+  hmcsm_kernel_destroy(kernel);
+  test::remove_tree(dir);
+}
+
+TEST(abi_console_send_reaches_instance_stdin) {
+  const std::string dir = test::make_temp_dir("hmcsm-abi-stdin");
+  hmcsm_kernel* kernel = hmcsm_kernel_create(dir.c_str());
+  CHECK(kernel != nullptr);
+  if (kernel == nullptr) {
+    test::remove_tree(dir);
+    return;
+  }
+
+  UniqueString created(hmcsm_instance_create(
+      kernel, instance_spec("stdin", dir + "/stdin",
+                            {"/bin/sh", "-c",
+                             "read line; echo got:$line; sleep 2"})
+                  .dump()
+                  .c_str()));
+  CHECK(created != nullptr);
+  if (created == nullptr) {
+    hmcsm_kernel_destroy(kernel);
+    test::remove_tree(dir);
+    return;
+  }
+  const std::string id = hmcsm::json::Value::parse(created.get()).get_string("id");
+  CHECK_EQ(hmcsm_instance_start(kernel, id.c_str()), 0);
+  CHECK(wait_until([&] { return status_of(kernel, id) == "running"; }));
+
+  CHECK_EQ(hmcsm_instance_console_send(kernel, id.c_str(), "hello-stdin"), 0);
+  bool saw_echo = false;
+  CHECK(wait_until([&] {
+    UniqueString logs(hmcsm_instance_logs(kernel, id.c_str(), 50));
+    if (!logs) return false;
+    saw_echo = std::string(logs.get()).find("got:hello-stdin") !=
+               std::string::npos;
+    return saw_echo;
+  }));
+  CHECK(saw_echo);
+
+  CHECK_EQ(hmcsm_instance_stop(kernel, id.c_str(), 0), 0);
+  CHECK(wait_until([&] { return status_of(kernel, id) == "stopped"; }));
+  CHECK_EQ(hmcsm_instance_delete(kernel, id.c_str()), 0);
+  hmcsm_kernel_destroy(kernel);
+  test::remove_tree(dir);
+}
+
+TEST(abi_m1_settings_files_download_backup) {
+  const std::string dir = test::make_temp_dir("hmcsm-abi-m1");
+  hmcsm_kernel* kernel = hmcsm_kernel_create(dir.c_str());
+  CHECK(kernel != nullptr);
+  if (kernel == nullptr) {
+    test::remove_tree(dir);
+    return;
+  }
+
+  UniqueString created(hmcsm_instance_create(
+      kernel, instance_spec("m1", dir + "/m1", {}).dump().c_str()));
+  CHECK(created != nullptr);
+  if (created == nullptr) {
+    hmcsm_kernel_destroy(kernel);
+    test::remove_tree(dir);
+    return;
+  }
+  const std::string id = hmcsm::json::Value::parse(created.get()).get_string("id");
+
+  // server.properties
+  hmcsm::json::Value updates = hmcsm::json::Value::object();
+  updates.set("motd", hmcsm::json::Value("Hello M1"));
+  UniqueString properties(
+      hmcsm_instance_properties_set(kernel, id.c_str(), updates.dump().c_str()));
+  CHECK(properties != nullptr);
+  if (properties != nullptr) {
+    const auto value = hmcsm::json::Value::parse(properties.get());
+    CHECK_EQ(value.get_string("motd"), std::string("Hello M1"));
+  }
+
+  // 文件服务
+  CHECK_EQ(hmcsm_instance_file_write(kernel, id.c_str(), "notes.txt", "hello"),
+           0);
+  UniqueString files(hmcsm_instance_files(kernel, id.c_str(), ""));
+  CHECK(files != nullptr);
+  if (files != nullptr) {
+    CHECK(std::string(files.get()).find("notes.txt") != std::string::npos);
+  }
+  UniqueString content(
+      hmcsm_instance_file_read(kernel, id.c_str(), "notes.txt"));
+  CHECK(content != nullptr);
+  if (content != nullptr) {
+    CHECK_EQ(std::string(content.get()), std::string("hello"));
+  }
+  CHECK_EQ(hmcsm_instance_file_delete(kernel, id.c_str(), "notes.txt"), 0);
+  CHECK(hmcsm_instance_file_read(kernel, id.c_str(), "notes.txt") == nullptr);
+  CHECK_EQ(hmcsm_kernel_last_error_code(kernel), hmcsm::kErrNotFound);
+
+  // 下载 Job
+  const std::string source_path = dir + "/source.bin";
+  hmcsm::write_file_atomic(source_path, "download-payload");
+  hmcsm::json::Value download = hmcsm::json::Value::object();
+  download.set("url", hmcsm::json::Value("file://" + source_path));
+  download.set("dest", hmcsm::json::Value(dir + "/out.bin"));
+  download.set("sha256", hmcsm::json::Value(hmcsm::sha256_bytes("download-payload")));
+  UniqueString job(hmcsm_download_submit(kernel, download.dump().c_str()));
+  CHECK(job != nullptr);
+  if (job != nullptr) {
+    const std::string job_id =
+        hmcsm::json::Value::parse(job.get()).get_string("id");
+    CHECK_EQ(wait_job(kernel, job_id), std::string("succeeded"));
+    CHECK_EQ(hmcsm::read_file_contents(dir + "/out.bin"),
+             std::string("download-payload"));
+  }
+
+  // 备份 Job
+  UniqueString backup(hmcsm_backup_create(kernel, id.c_str()));
+  CHECK(backup != nullptr);
+  if (backup != nullptr) {
+    const std::string job_id =
+        hmcsm::json::Value::parse(backup.get()).get_string("id");
+    CHECK_EQ(wait_job(kernel, job_id), std::string("succeeded"));
+    UniqueString list(hmcsm_backup_list(kernel, id.c_str()));
+    CHECK(list != nullptr);
+    if (list != nullptr) {
+      CHECK_EQ(hmcsm::json::Value::parse(list.get()).as_array().size(),
+               static_cast<size_t>(1));
+    }
+  }
+
+  CHECK_EQ(hmcsm_instance_delete(kernel, id.c_str()), 0);
   hmcsm_kernel_destroy(kernel);
   test::remove_tree(dir);
 }

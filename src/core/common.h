@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -16,6 +17,13 @@ enum ErrorCode : int {
   kErrProcess = 4,
   kErrStorage = 5,
   kErrInternal = 6,
+  kErrNetwork = 7,
+};
+
+// 协作式取消：长任务在检查点抛出该异常，Job Center 会将其标记为 canceled。
+class Canceled : public std::exception {
+ public:
+  const char* what() const noexcept override { return "operation canceled"; }
 };
 
 class Error : public std::runtime_error {
@@ -44,5 +52,10 @@ std::string generate_id(const std::string& prefix);
 std::vector<std::string> split_string(const std::string& input, char sep);
 std::string join_strings(const std::vector<std::string>& parts,
                          const std::string& sep);
+
+// 以临时文件 + rename 的方式原子替换文件内容（同一文件系统内）。
+void write_file_atomic(const std::string& path, const std::string& content);
+// 读取整个文件；文件不存在或读取失败时抛出 Error。
+std::string read_file_contents(const std::string& path);
 
 }  // namespace hmcsm

@@ -18,21 +18,29 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
 ## 目前进行程度
 
 - **架构阶段**：已定稿
-- **代码实现**：M0 骨架已完成，进入 M1 前的基础打磨
+- **代码实现**：M0 骨架与 M1 单机核心纵向切片已完成
 - **已完成**
   - C++20 内核：实例注册表、状态机、SQLite WAL 持久化、结构化日志、进程内事件总线
-  - 进程监督：启动、优雅停止、强杀、退出码回收、崩溃识别、控制台输出捕获
-  - 稳定 C ABI v1：实例增删查改、启停、状态、日志、事件订阅与错误码
-  - CLI：`version`、`instance list/create/get/status/start/stop/delete`、`logs`
+  - 进程监督：启动、优雅停止、强杀、退出码回收、崩溃识别、控制台输出捕获与 stdin 写入
+  - 稳定 C ABI v1：实例增删查改、启停、状态、日志、控制台发送、事件订阅与错误码
+  - CLI：实例管理、前台控制台、日志、Job、下载、配置、文件、备份命令
+  - Job Center：工作线程池、全局 / 每实例并发限制、进度、取消、幂等键、SQLite 持久化与重启恢复
+  - Download Manager：HTTP / HTTPS、重定向、重试、进度、原子写入、SHA-256 校验、共享下载缓存
+  - 源适配器：PaperMC Fill v3（服务端构建选择与 SHA-256）与 Adoptium（Java 运行时解析）；`create-from-source` 可直接下载 Paper 服务端并注册实例
+  - Settings Editor：`server.properties` 读取 / 更新，保留注释并原子写入
+  - File Service：Path Guard 约束下的目录浏览、读取、写入、删除
+  - Backup Manager：本地全量快照、一致性命令（save-off / save-all / save-on）、ZIP 打包、JSON 清单与列表
+  - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝
   - WebUI：React + TypeScript + Vite 工程骨架，可构建、可预览
-  - 测试：10 个单元 / 集成测试，包含真实进程启停与崩溃识别
+  - 测试：24 个单元 / 集成测试，包含真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份与 Job 恢复
 - **尚未开始**
   - 远程 API、鉴权、配对与远程事件流（M2）
   - Flutter 桌面 / Android GUI（当前环境未提供 Flutter SDK）
-  - 本地多进程控制与完整进程重连（M0 仅做 PID 存活检测）
-  - 下载、Mod、备份、AI、插件、代理群组等业务模块（M1 / M3）
+  - 本地多进程控制与完整进程重连（当前仅同进程托管）
+  - Java 运行时安装与自动选择、Mod / 插件、世界与玩家、性能监控、WatchDog（后续 M1 / M3）
+  - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64（后续里程碑）
 
-> CLI 的 `instance start` 在 M0 中为前台运行模式：同进程托管内核并转发控制台，Ctrl-C 优雅停止。跨进程长期托管与远程控制将在 Control 层完成后提供。
+> M1 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前进程托管。CLI 的 `instance start` 仍是前台运行模式：同进程托管内核并转发控制台，Ctrl-C 优雅停止。
 
 已确定的关键决策：
 
@@ -60,8 +68,19 @@ ctest --test-dir build --output-on-failure
 ./build/hmcsm --data-dir ~/.hmcsm version
 ./build/hmcsm --data-dir ~/.hmcsm instance create \
   --name paper-main --root ~/servers/paper-main --jar server.jar --memory 4096
+./build/hmcsm --data-dir ~/.hmcsm instance create-from-source \
+  --name paper-auto --root ~/servers/paper-auto \
+  --source paper --mc-version 1.21.4 --memory 4096 --wait
 ./build/hmcsm --data-dir ~/.hmcsm instance list
 ./build/hmcsm --data-dir ~/.hmcsm instance start <instance-id>
+./build/hmcsm --data-dir ~/.hmcsm instance send <instance-id> say hello
+./build/hmcsm --data-dir ~/.hmcsm config set <instance-id> motd "Hello HMCSM"
+./build/hmcsm --data-dir ~/.hmcsm file list <instance-id>
+./build/hmcsm --data-dir ~/.hmcsm backup create <instance-id> --wait
+./build/hmcsm --data-dir ~/.hmcsm backup list <instance-id>
+./build/hmcsm --data-dir ~/.hmcsm download \
+  --url https://example.com/server.jar --dest ./server.jar --sha256 <hex> --wait
+./build/hmcsm --data-dir ~/.hmcsm job list
 
 # WebUI 骨架
 cd webui && npm install && npm run build
@@ -73,11 +92,11 @@ cd webui && npm install && npm run build
 |---|---|---|
 | `docs/architecture-tree.md` | 已完成 | 架构树、设计原则、总体架构、模块索引、实现路线 |
 | `docs/module-reference.md` | 已完成 | 逐模块详细说明（含各级节点与叶子模块）、数据模型、协议、存储、安全、部署 |
-| `include/hmcsm/hmcsm.h` | M0 已完成 | 稳定 C ABI v1：版本、错误码、实例、日志、事件订阅 |
+| `include/hmcsm/hmcsm.h` | M0–M1 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份 |
 | `include/hmcsm/version.h` | M0 已完成 | 版本宏 |
-| `src/core/` | M0 已完成 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、C ABI 实现 |
-| `src/cli/` | M0 已完成 | 本地 CLI，仅通过 C ABI 访问内核 |
-| `tests/` | M0 已完成 | JSON、事件总线、注册表、C ABI 真实启停集成测试 |
+| `src/core/` | M0–M1 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Management、Settings、File、Backup、C ABI |
+| `src/cli/` | M0–M1 | 本地 CLI，仅通过 C ABI 访问内核 |
+| `tests/` | M0–M1 | JSON、事件总线、注册表、C ABI 启停 / stdin、Job、下载、源解析、配置、文件、备份测试 |
 | `webui/` | M0 骨架 | React + TypeScript + Vite WebUI；远程 API 尚未接入 |
 | `gui/` | 规划中 | Flutter 桌面 GUI 与 Android 远控端 |
 | `protocol/` | 规划中 | protobuf schema、C ABI 头文件与代码生成 |

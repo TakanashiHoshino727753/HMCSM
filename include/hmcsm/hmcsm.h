@@ -35,7 +35,8 @@ typedef enum hmcsm_error_code {
   HMCSM_ERR_CONFLICT = 3,
   HMCSM_ERR_PROCESS = 4,
   HMCSM_ERR_STORAGE = 5,
-  HMCSM_ERR_INTERNAL = 6
+  HMCSM_ERR_INTERNAL = 6,
+  HMCSM_ERR_NETWORK = 7
 } hmcsm_error_code;
 
 typedef void (*hmcsm_event_cb)(const char* event_json, void* user_data);
@@ -67,6 +68,34 @@ HMCSM_API int hmcsm_instance_stop(hmcsm_kernel* kernel, const char* id,
 /* 返回实例控制台日志文本，最多 max_lines 行。 */
 HMCSM_API char* hmcsm_instance_logs(hmcsm_kernel* kernel, const char* id,
                                     int max_lines);
+/* 向实例控制台发送一行命令（不含换行，内核自动补齐）。 */
+HMCSM_API int hmcsm_instance_console_send(hmcsm_kernel* kernel, const char* id,
+                                          const char* line);
+
+/* M1：下载、从源创建、Job、配置、文件与备份。 */
+HMCSM_API char* hmcsm_download_submit(hmcsm_kernel* kernel,
+                                     const char* spec_json);
+HMCSM_API char* hmcsm_instance_create_from_source(hmcsm_kernel* kernel,
+                                                 const char* spec_json);
+HMCSM_API char* hmcsm_job_list(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_job_get(hmcsm_kernel* kernel, const char* id);
+HMCSM_API int hmcsm_job_cancel(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_properties_get(hmcsm_kernel* kernel,
+                                             const char* id);
+HMCSM_API char* hmcsm_instance_properties_set(hmcsm_kernel* kernel,
+                                             const char* id,
+                                             const char* updates_json);
+HMCSM_API char* hmcsm_instance_files(hmcsm_kernel* kernel, const char* id,
+                                    const char* relative_path);
+HMCSM_API char* hmcsm_instance_file_read(hmcsm_kernel* kernel, const char* id,
+                                        const char* relative_path);
+HMCSM_API int hmcsm_instance_file_write(hmcsm_kernel* kernel, const char* id,
+                                       const char* relative_path,
+                                       const char* content);
+HMCSM_API int hmcsm_instance_file_delete(hmcsm_kernel* kernel, const char* id,
+                                        const char* relative_path);
+HMCSM_API char* hmcsm_backup_create(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_backup_list(hmcsm_kernel* kernel, const char* id);
 
 /* 事件订阅：返回非 0 句柄；0 表示失败。 */
 HMCSM_API uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel,

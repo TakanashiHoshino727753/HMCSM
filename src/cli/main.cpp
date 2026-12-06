@@ -26,10 +26,12 @@ extern "C" void handle_stop_signal(int) {
 }
 
 const std::set<std::string> kValueOptions = {
-    "data-dir", "name", "root", "jar", "java", "memory",
-    "port",     "tags", "command", "lines"};
-const std::set<std::string> kFlagOptions = {"json",     "force", "autostart",
-                                            "wait",     "help"};
+    "data-dir", "name", "root", "jar", "java", "memory", "port",
+    "tags",    "command", "lines", "url", "dest", "sha256", "source",
+    "mc-version", "build", "java-major", "os", "arch", "key", "content",
+    "from", "idempotency-key", "priority"};
+const std::set<std::string> kFlagOptions = {"json", "force", "autostart",
+                                            "wait", "help"};
 
 struct Options {
   std::string data_dir;
@@ -160,7 +162,7 @@ using UniqueString = std::unique_ptr<char, StringDeleter>;
 
 void print_usage() {
   std::cout
-      << "HMCSM 0.1.0 - Minecraft server manager (M0 vertical slice)\n\n"
+      << "HMCSM 0.1.0 - Minecraft server manager (M1 single-node slice)\n\n"
       << "Usage:\n"
       << "  hmcsm [global options] <command> [arguments]\n\n"
       << "Global options:\n"
@@ -177,9 +179,25 @@ void print_usage() {
       << "  instance start ID   前台启动并转发控制台，Ctrl-C 停止\n"
       << "  instance stop ID [--force]\n"
       << "  instance delete ID\n"
-      << "  logs ID [--lines N]\n\n"
+      << "  instance send ID TEXT...   向实例控制台发送命令\n"
+      << "  instance create-from-source --name NAME --root DIR\n"
+      << "                  --source paper [--mc-version V] [--build N]\n"
+      << "                  [--memory MB] [--wait]\n"
+      << "  logs ID [--lines N]\n"
+      << "  download --url URL --dest PATH [--sha256 HEX] [--wait]\n"
+      << "  config get ID [--key KEY]\n"
+      << "  config set ID KEY VALUE\n"
+      << "  file list ID [PATH]\n"
+      << "  file read ID PATH\n"
+      << "  file write ID PATH (--content TEXT | --from FILE)\n"
+      << "  file delete ID PATH\n"
+      << "  backup create ID [--wait]\n"
+      << "  backup list ID\n"
+      << "  job list\n"
+      << "  job get ID\n"
+      << "  job cancel ID\n\n"
       << "Exit codes: 0 ok, 1 invalid argument, 2 not found, 3 conflict,\n"
-      << "            4 process, 5 storage, 6 internal\n";
+      << "            4 process, 5 storage, 6 internal, 7 network\n";
 }
 
 int fail(hmcsm_kernel* kernel, const std::string& context, int code = 0) {
@@ -396,6 +414,367 @@ int cmd_instance_create(hmcsm_kernel* kernel, const Options& options) {
   return 0;
 }
 
+void print_job_human(const hmcsm::json::Value& job) {
+  double progress = 0.0;
+  if (const auto* value = job.find("progress");
+      value != nullptr && value->is_number()) {
+    progress = value->as_number();
+  }
+  std::cout << "id:       " << job.get_string("id") << '\n'
+            << "type:     " << job.get_string("type") << '\n'
+            << "status:   " << job.get_string("status") << '\n'
+            << "progress: " << static_cast<int>(progress * 100) << "%\n";
+  if (!job.get_string("step").empty()) {
+    std::cout << "step:     " << job.get_string("step") << '\n';
+  }
+  if (!job.get_string("error").empty()) {
+    std::cout << "error:    " << job.get_string("error") << '\n';
+  }
+  const auto* result = job.find("result");
+  if (result != nullptr && result->is_object()) {
+    if (result->contains("path")) {
+      std::cout << "artifact: " << result->get_string("path") << '\n';
+    }
+    const auto* instance = result->find("instance");
+    if (instance != nullptr && instance->is_object()) {
+      print_instance_human(*instance);
+    }
+  }
+}
+
+int report_job(hmcsm_kernel* kernel, const Options& options,
+               const std::string& job_text, bool wait) {
+  hmcsm::json::Value job;
+  try {
+    job = hmcsm::json::Value::parse(job_text);
+  } catch (const std::exception& error) {
+    return fail(kernel, std::string("invalid job response: ") + error.what());
+  }
+  const std::string id = job.get_string("id");
+  if (wait) {
+    while (true) {
+      const std::string status = job.get_string("status");
+      if (status == "succeeded" || status == "failed" ||
+          status == "canceled") {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      UniqueString next(hmcsm_job_get(kernel, id.c_str()));
+      if (!next) return fail(kernel, "failed to poll job " + id);
+      job = hmcsm::json::Value::parse(next.get());
+    }
+  }
+  if (options.json) {
+    std::cout << job.dump() << '\n';
+  } else {
+    print_job_human(job);
+  }
+  const std::string status = job.get_string("status");
+  if (status == "failed") return 1;
+  if (status == "canceled") return 3;
+  return 0;
+}
+
+int cmd_download(hmcsm_kernel* kernel, const Options& options) {
+  const auto url = options.values.find("url");
+  const auto dest = options.values.find("dest");
+  if (url == options.values.end() || url->second.empty()) {
+    return fail(kernel, "--url is required (download)");
+  }
+  if (dest == options.values.end() || dest->second.empty()) {
+    return fail(kernel, "--dest is required (download)");
+  }
+  hmcsm::json::Value spec = hmcsm::json::Value::object();
+  spec.set("url", hmcsm::json::Value(url->second));
+  spec.set("dest", hmcsm::json::Value(dest->second));
+  for (const auto& [option, field] :
+       {std::pair<const char*, const char*>{"sha256", "sha256"},
+        std::pair<const char*, const char*>{"idempotency-key",
+                                            "idempotency_key"}}) {
+    const auto it = options.values.find(option);
+    if (it != options.values.end()) {
+      spec.set(field, hmcsm::json::Value(it->second));
+    }
+  }
+  UniqueString text(hmcsm_download_submit(kernel, spec.dump().c_str()));
+  if (!text) return fail(kernel, "failed to submit download");
+  return report_job(kernel, options, text.get(),
+                    options.flags.count("wait") != 0);
+}
+
+int cmd_create_from_source(hmcsm_kernel* kernel, const Options& options) {
+  const auto name = options.values.find("name");
+  const auto root = options.values.find("root");
+  if (name == options.values.end() || name->second.empty()) {
+    return fail(kernel, "--name is required (create-from-source)");
+  }
+  if (root == options.values.end() || root->second.empty()) {
+    return fail(kernel, "--root is required (create-from-source)");
+  }
+  hmcsm::json::Value spec = hmcsm::json::Value::object();
+  spec.set("name", hmcsm::json::Value(name->second));
+  spec.set("root_dir", hmcsm::json::Value(root->second));
+  spec.set("source", hmcsm::json::Value(
+                         options.values.count("source") != 0
+                             ? options.values.at("source")
+                             : std::string("paper")));
+  for (const auto& [option, field] :
+       {std::pair<const char*, const char*>{"mc-version", "mc_version"},
+        std::pair<const char*, const char*>{"build", "build"},
+        std::pair<const char*, const char*>{"os", "os"},
+        std::pair<const char*, const char*>{"arch", "arch"},
+        std::pair<const char*, const char*>{"jar", "jar"},
+        std::pair<const char*, const char*>{"idempotency-key",
+                                            "idempotency_key"}}) {
+    const auto it = options.values.find(option);
+    if (it != options.values.end()) {
+      spec.set(field, hmcsm::json::Value(it->second));
+    }
+  }
+  const auto memory = options.values.find("memory");
+  if (memory != options.values.end()) {
+    spec.set("memory_mb",
+             hmcsm::json::Value(parse_int(memory->second, "--memory")));
+  }
+  const auto java_major = options.values.find("java-major");
+  if (java_major != options.values.end()) {
+    spec.set("java_major",
+             hmcsm::json::Value(parse_int(java_major->second, "--java-major")));
+  }
+  UniqueString text(
+      hmcsm_instance_create_from_source(kernel, spec.dump().c_str()));
+  if (!text) return fail(kernel, "failed to submit create-from-source");
+  return report_job(kernel, options, text.get(),
+                    options.flags.count("wait") != 0);
+}
+
+int cmd_console_send(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 4) {
+    return fail(kernel, "instance send requires an instance ID and text");
+  }
+  const std::string& id = options.positional[2];
+  std::string line;
+  for (size_t i = 3; i < options.positional.size(); ++i) {
+    if (!line.empty()) line.push_back(' ');
+    line += options.positional[i];
+  }
+  const int code = hmcsm_instance_console_send(kernel, id.c_str(), line.c_str());
+  if (code != 0) return fail(kernel, "failed to send console command", code);
+  if (!options.json) std::cout << "sent\n";
+  else std::cout << "{\"sent\":true}\n";
+  return 0;
+}
+
+int cmd_config(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 3) {
+    return fail(kernel, "config requires get|set and an instance ID");
+  }
+  const std::string& action = options.positional[1];
+  const std::string& id = options.positional[2];
+  if (action == "get") {
+    UniqueString text(hmcsm_instance_properties_get(kernel, id.c_str()));
+    if (!text) return fail(kernel, "failed to read server.properties");
+    const auto value = hmcsm::json::Value::parse(text.get());
+    const auto key = options.values.find("key");
+    if (key != options.values.end()) {
+      const auto* found = value.find(key->second);
+      if (found == nullptr) {
+        std::cerr << "error: key not found: " << key->second << '\n';
+        return 2;
+      }
+      std::cout << found->as_string() << '\n';
+    } else if (options.json) {
+      std::cout << value.dump() << '\n';
+    } else {
+      for (const auto& [name, entry] : value.as_object()) {
+        std::cout << name << '=' << entry.as_string() << '\n';
+      }
+    }
+    return 0;
+  }
+  if (action == "set") {
+    if (options.positional.size() < 5) {
+      return fail(kernel, "config set requires ID, KEY and VALUE");
+    }
+    const std::string& key = options.positional[3];
+    std::string value;
+    for (size_t i = 4; i < options.positional.size(); ++i) {
+      if (!value.empty()) value.push_back(' ');
+      value += options.positional[i];
+    }
+    hmcsm::json::Value updates = hmcsm::json::Value::object();
+    updates.set(key, hmcsm::json::Value(value));
+    UniqueString text(
+        hmcsm_instance_properties_set(kernel, id.c_str(), updates.dump().c_str()));
+    if (!text) return fail(kernel, "failed to update server.properties");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+    } else {
+      std::cout << "updated " << key << '=' << value << '\n';
+    }
+    return 0;
+  }
+  return fail(kernel, "unknown config action: " + action);
+}
+
+int cmd_file(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 3) {
+    return fail(kernel, "file requires list|read|write|delete and an instance ID");
+  }
+  const std::string& action = options.positional[1];
+  const std::string& id = options.positional[2];
+  const std::string path =
+      options.positional.size() > 3 ? options.positional[3] : std::string();
+
+  if (action == "list") {
+    UniqueString text(hmcsm_instance_files(kernel, id.c_str(), path.c_str()));
+    if (!text) return fail(kernel, "failed to list files");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
+    const auto entries = hmcsm::json::Value::parse(text.get());
+    std::cout << std::left << std::setw(10) << "TYPE" << std::setw(12) << "SIZE"
+              << "PATH\n";
+    for (const auto& entry : entries.as_array()) {
+      std::cout << std::left << std::setw(10) << entry.get_string("type")
+                << std::setw(12) << entry.get_int("size")
+                << entry.get_string("path") << '\n';
+    }
+    return 0;
+  }
+  if (path.empty()) return fail(kernel, "file " + action + " requires a path");
+
+  if (action == "read") {
+    UniqueString text(hmcsm_instance_file_read(kernel, id.c_str(), path.c_str()));
+    if (!text) return fail(kernel, "failed to read file");
+    std::cout << text.get();
+    if (text.get()[0] != '\0' && text.get()[std::strlen(text.get()) - 1] != '\n') {
+      std::cout << '\n';
+    }
+    return 0;
+  }
+  if (action == "write") {
+    std::string content;
+    const auto inline_content = options.values.find("content");
+    const auto from_file = options.values.find("from");
+    if (inline_content != options.values.end()) {
+      content = inline_content->second;
+    } else if (from_file != options.values.end()) {
+      try {
+        content = hmcsm::read_file_contents(from_file->second);
+      } catch (const std::exception& error) {
+        return fail(kernel, error.what());
+      }
+    } else {
+      return fail(kernel, "file write requires --content or --from");
+    }
+    const int code = hmcsm_instance_file_write(kernel, id.c_str(), path.c_str(),
+                                               content.c_str());
+    if (code != 0) return fail(kernel, "failed to write file", code);
+    if (!options.json) std::cout << "written " << path << '\n';
+    else std::cout << "{\"written\":true}\n";
+    return 0;
+  }
+  if (action == "delete") {
+    const int code =
+        hmcsm_instance_file_delete(kernel, id.c_str(), path.c_str());
+    if (code != 0) return fail(kernel, "failed to delete file", code);
+    if (!options.json) std::cout << "deleted " << path << '\n';
+    else std::cout << "{\"deleted\":true}\n";
+    return 0;
+  }
+  return fail(kernel, "unknown file action: " + action);
+}
+
+int cmd_backup(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 3) {
+    return fail(kernel, "backup requires create|list and an instance ID");
+  }
+  const std::string& action = options.positional[1];
+  const std::string& id = options.positional[2];
+  if (action == "create") {
+    UniqueString text(hmcsm_backup_create(kernel, id.c_str()));
+    if (!text) return fail(kernel, "failed to submit backup");
+    return report_job(kernel, options, text.get(),
+                      options.flags.count("wait") != 0);
+  }
+  if (action == "list") {
+    UniqueString text(hmcsm_backup_list(kernel, id.c_str()));
+    if (!text) return fail(kernel, "failed to list backups");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
+    const auto list = hmcsm::json::Value::parse(text.get());
+    if (list.as_array().empty()) {
+      std::cout << "no backups\n";
+      return 0;
+    }
+    std::cout << std::left << std::setw(40) << "ID" << std::setw(18) << "TYPE"
+              << std::setw(14) << "SIZE" << "PATH\n";
+    for (const auto& item : list.as_array()) {
+      std::cout << std::left << std::setw(40) << item.get_string("id")
+                << std::setw(18) << item.get_string("type")
+                << std::setw(14) << item.get_int("zip_size")
+                << item.get_string("zip_path") << '\n';
+    }
+    return 0;
+  }
+  return fail(kernel, "unknown backup action: " + action);
+}
+
+int cmd_job(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 2) {
+    return fail(kernel, "job requires list|get|cancel");
+  }
+  const std::string& action = options.positional[1];
+  if (action == "list") {
+    UniqueString text(hmcsm_job_list(kernel));
+    if (!text) return fail(kernel, "failed to list jobs");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
+    const auto list = hmcsm::json::Value::parse(text.get());
+    if (list.as_array().empty()) {
+      std::cout << "no jobs\n";
+      return 0;
+    }
+    std::cout << std::left << std::setw(40) << "ID" << std::setw(24) << "TYPE"
+              << std::setw(12) << "STATUS" << "TARGET\n";
+    for (const auto& item : list.as_array()) {
+      std::cout << std::left << std::setw(40) << item.get_string("id")
+                << std::setw(24) << item.get_string("type") << std::setw(12)
+                << item.get_string("status") << item.get_string("target")
+                << '\n';
+    }
+    return 0;
+  }
+  if (options.positional.size() < 3) {
+    return fail(kernel, "job " + action + " requires a job ID");
+  }
+  const std::string& id = options.positional[2];
+  if (action == "get") {
+    UniqueString text(hmcsm_job_get(kernel, id.c_str()));
+    if (!text) return fail(kernel, "failed to get job");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+    } else {
+      print_job_human(hmcsm::json::Value::parse(text.get()));
+    }
+    return 0;
+  }
+  if (action == "cancel") {
+    const int code = hmcsm_job_cancel(kernel, id.c_str());
+    if (code != 0) return fail(kernel, "failed to cancel job", code);
+    if (!options.json) std::cout << "canceled " << id << '\n';
+    else std::cout << "{\"canceled\":true}\n";
+    return 0;
+  }
+  return fail(kernel, "unknown job action: " + action);
+}
+
 int cmd_instance_action(hmcsm_kernel* kernel, const Options& options,
                         const std::string& action) {
   if (options.positional.size() < 3) {
@@ -462,6 +841,10 @@ int run(int argc, char** argv) {
     const std::string& action = options.positional[1];
     if (action == "list") return cmd_instance_list(kernel, options);
     if (action == "create") return cmd_instance_create(kernel, options);
+    if (action == "create-from-source") {
+      return cmd_create_from_source(kernel, options);
+    }
+    if (action == "send") return cmd_console_send(kernel, options);
     if (action == "get" || action == "status") {
       if (options.positional.size() < 3) {
         return fail(kernel, "instance " + action + " requires an instance ID");
@@ -481,6 +864,12 @@ int run(int argc, char** argv) {
     }
     return fail(kernel, "unknown instance subcommand: " + action);
   }
+
+  if (command == "download") return cmd_download(kernel, options);
+  if (command == "config") return cmd_config(kernel, options);
+  if (command == "file") return cmd_file(kernel, options);
+  if (command == "backup") return cmd_backup(kernel, options);
+  if (command == "job") return cmd_job(kernel, options);
 
   if (command == "logs") {
     if (options.positional.size() < 2) {

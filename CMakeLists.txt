@@ -12,24 +12,37 @@ endif()
 
 find_package(Threads REQUIRED)
 find_package(SQLite3 REQUIRED)
+find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # 内核实现（C++，不对外暴露）
 add_library(hmcsm_core STATIC
   src/core/common.cpp
   src/core/json.cpp
   src/core/logging.cpp
+  src/core/crypto.cpp
+  src/core/http.cpp
   src/core/event_bus.cpp
   src/core/storage.cpp
   src/core/instance.cpp
   src/core/instance_registry.cpp
   src/core/process_supervisor.cpp
+  src/core/download.cpp
+  src/core/source.cpp
+  src/core/management.cpp
+  src/core/file_service.cpp
+  src/core/settings_editor.cpp
+  src/core/backup.cpp
+  src/core/job.cpp
   src/core/kernel.cpp
 )
 target_include_directories(hmcsm_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(hmcsm_core PUBLIC SQLite::SQLite3 Threads::Threads)
+target_link_libraries(hmcsm_core PUBLIC
+  SQLite::SQLite3 Threads::Threads CURL::libcurl OpenSSL::Crypto ZLIB::ZLIB)
 target_compile_options(hmcsm_core PRIVATE -Wall -Wextra -Wpedantic)
 
 # C ABI 动态库（GUI / CLI / 其他语言入口）
@@ -51,6 +64,11 @@ add_executable(hmcsm_tests
   tests/test_event_bus.cpp
   tests/test_registry.cpp
   tests/test_abi.cpp
+  tests/test_job.cpp
+  tests/test_download.cpp
+  tests/test_source.cpp
+  tests/test_file_settings.cpp
+  tests/test_backup.cpp
 )
 target_link_libraries(hmcsm_tests PRIVATE hmcsm_core hmcsm_c Threads::Threads)
 target_compile_options(hmcsm_tests PRIVATE -Wall -Wextra -Wpedantic)
