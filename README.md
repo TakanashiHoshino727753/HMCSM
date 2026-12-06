@@ -109,6 +109,13 @@ cd webui && npm install && npm run build
 | `LICENSE` | 已有 | 许可证 |
 | `README.md` | 本文件 | 项目介绍、进度与目录说明 |
 
+## 开发工作流
+
+- 每个阶段性推进在独立分支 `trae/agent-*` 上完成
+- 合并前必须通过 Release 构建与全量测试
+- 提交后创建 PR，并以 squash merge 合入 `main`
+- 合并后同步本地 `main`，清理已合并的远程分支
+
 ## 文档
 
 - [架构树](docs/architecture-tree.md)
