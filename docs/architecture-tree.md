@@ -1,6 +1,6 @@
 # HMCSM（MSM-Rebuild）架构树
 
-> 状态：架构定稿，暂不进入实现。  
+> 状态：架构定稿；M0 骨架已实现（C++ 内核 / C ABI / SQLite / CLI / 事件 / 测试）。  
 > 本文档只保留架构树、设计原则与总体架构；逐模块详细解释见 [module-reference.md](module-reference.md)。
 
 ---
@@ -175,6 +175,8 @@ HMCSM
 ## 6. 建议实现路线
 
 - **M0 骨架**：C++ 内核 + C ABI + SQLite + 单实例生命周期 + CLI / 日志 / 事件 + 最小 Flutter / React
+  - 已完成：C++ 内核、C ABI、SQLite、单实例生命周期、CLI、日志、事件、React WebUI 骨架、单元 / 集成测试
+  - 待补：Flutter 骨架（当前构建环境未提供 Flutter SDK）
 - **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
 - **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
 - **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters

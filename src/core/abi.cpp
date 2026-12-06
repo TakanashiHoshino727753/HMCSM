@@ -1,0 +1,259 @@
+#include "hmcsm/hmcsm.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "core/common.h"
+#include "core/json.h"
+#include "core/kernel.h"
+#include "hmcsm/version.h"
+
+struct hmcsm_kernel {
+  std::unique_ptr<hmcsm::Kernel> core;
+  std::string last_error;
+  int last_error_code = HMCSM_OK;
+  std::mutex error_mu;
+  std::mutex sub_mu;
+  uint64_t next_sub = 1;
+  std::unordered_map<uint64_t, uint64_t> subscriptions;
+};
+
+namespace {
+
+void set_last_error(hmcsm_kernel* kernel, int code,
+                    const std::string& message) {
+  std::lock_guard<std::mutex> lock(kernel->error_mu);
+  kernel->last_error = message;
+  kernel->last_error_code = code;
+}
+
+int code_from_exception(const std::exception& error) {
+  if (dynamic_cast<const hmcsm::Error*>(&error) != nullptr) {
+    return static_cast<const hmcsm::Error&>(error).code();
+  }
+  if (dynamic_cast<const hmcsm::json::ParseError*>(&error) != nullptr ||
+      dynamic_cast<const hmcsm::json::TypeError*>(&error) != nullptr) {
+    return hmcsm::kErrInvalidArgument;
+  }
+  return hmcsm::kErrInternal;
+}
+
+char* make_c_string(const std::string& text) {
+  auto* buffer = static_cast<char*>(std::malloc(text.size() + 1));
+  if (buffer == nullptr) return nullptr;
+  std::memcpy(buffer, text.data(), text.size());
+  buffer[text.size()] = '\0';
+  return buffer;
+}
+
+char* string_result(hmcsm_kernel* kernel,
+                    const std::function<std::string()>& operation) {
+  if (kernel == nullptr || !kernel->core) return nullptr;
+  try {
+    return make_c_string(operation());
+  } catch (const std::exception& error) {
+    set_last_error(kernel, code_from_exception(error), error.what());
+  } catch (...) {
+    set_last_error(kernel, hmcsm::kErrInternal, "unknown internal error");
+  }
+  return nullptr;
+}
+
+int status_result(hmcsm_kernel* kernel,
+                  const std::function<void()>& operation) {
+  if (kernel == nullptr || !kernel->core) {
+    return hmcsm::kErrInvalidArgument;
+  }
+  try {
+    operation();
+    return 0;
+  } catch (const std::exception& error) {
+    set_last_error(kernel, code_from_exception(error), error.what());
+    return code_from_exception(error);
+  } catch (...) {
+    set_last_error(kernel, hmcsm::kErrInternal, "unknown internal error");
+    return hmcsm::kErrInternal;
+  }
+}
+
+std::string dump_array(const std::vector<hmcsm::json::Value>& items) {
+  hmcsm::json::Value array = hmcsm::json::Value::array();
+  for (const auto& item : items) array.push_back(item);
+  return array.dump();
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t hmcsm_abi_version(void) { return HMCSM_ABI_VERSION; }
+
+const char* hmcsm_version_string(void) { return HMCSM_VERSION_STRING; }
+
+hmcsm_kernel* hmcsm_kernel_create(const char* data_dir) {
+  if (data_dir == nullptr || data_dir[0] == '\0') return nullptr;
+  try {
+    auto* kernel = new hmcsm_kernel();
+    kernel->core = std::make_unique<hmcsm::Kernel>(std::string(data_dir));
+    return kernel;
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void hmcsm_kernel_destroy(hmcsm_kernel* kernel) {
+  if (kernel == nullptr) return;
+  delete kernel;
+}
+
+const char* hmcsm_kernel_last_error(const hmcsm_kernel* kernel) {
+  if (kernel == nullptr) return "kernel is null";
+  return kernel->last_error.c_str();
+}
+
+int hmcsm_kernel_last_error_code(const hmcsm_kernel* kernel) {
+  if (kernel == nullptr) return hmcsm::kErrInvalidArgument;
+  return kernel->last_error_code;
+}
+
+int hmcsm_kernel_set_console_log_level(hmcsm_kernel* kernel,
+                                       const char* level) {
+  if (kernel == nullptr || !kernel->core || level == nullptr) {
+    return hmcsm::kErrInvalidArgument;
+  }
+  const std::string text(level);
+  hmcsm::LogLevel parsed;
+  if (text == "trace") {
+    parsed = hmcsm::LogLevel::Trace;
+  } else if (text == "debug") {
+    parsed = hmcsm::LogLevel::Debug;
+  } else if (text == "info") {
+    parsed = hmcsm::LogLevel::Info;
+  } else if (text == "warn") {
+    parsed = hmcsm::LogLevel::Warn;
+  } else if (text == "error") {
+    parsed = hmcsm::LogLevel::Error;
+  } else {
+    set_last_error(kernel, hmcsm::kErrInvalidArgument,
+                   "unknown log level: " + text);
+    return hmcsm::kErrInvalidArgument;
+  }
+  kernel->core->set_console_log_level(parsed);
+  return 0;
+}
+
+void hmcsm_string_free(char* value) { std::free(value); }
+
+char* hmcsm_instance_create(hmcsm_kernel* kernel, const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance spec is required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->create_instance(spec).dump();
+  });
+}
+
+char* hmcsm_instance_list(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return dump_array(kernel->core->list_instances()); });
+}
+
+char* hmcsm_instance_get(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->get_instance(id).dump();
+  });
+}
+
+char* hmcsm_instance_status(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->instance_status(id).dump();
+  });
+}
+
+int hmcsm_instance_delete(hmcsm_kernel* kernel, const char* id) {
+  return status_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    kernel->core->delete_instance(id);
+  });
+}
+
+int hmcsm_instance_start(hmcsm_kernel* kernel, const char* id) {
+  return status_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    kernel->core->start_instance(id);
+  });
+}
+
+int hmcsm_instance_stop(hmcsm_kernel* kernel, const char* id, int force) {
+  return status_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    kernel->core->stop_instance(id, force != 0);
+  });
+}
+
+char* hmcsm_instance_logs(hmcsm_kernel* kernel, const char* id,
+                          int max_lines) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->instance_logs(id, max_lines);
+  });
+}
+
+uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel, hmcsm_event_cb callback,
+                               void* user_data) {
+  if (kernel == nullptr || !kernel->core || callback == nullptr) return 0;
+  uint64_t handle = 0;
+  uint64_t bus_id = 0;
+  try {
+    bus_id = kernel->core->events().subscribe(
+        [callback, user_data](const hmcsm::Event& event) {
+          const std::string text = event.dump_json();
+          callback(text.c_str(), user_data);
+        });
+  } catch (...) {
+    return 0;
+  }
+  {
+    std::lock_guard<std::mutex> lock(kernel->sub_mu);
+    handle = kernel->next_sub++;
+    kernel->subscriptions.emplace(handle, bus_id);
+  }
+  return handle;
+}
+
+void hmcsm_event_unsubscribe(hmcsm_kernel* kernel, uint64_t handle) {
+  if (kernel == nullptr || !kernel->core || handle == 0) return;
+  uint64_t bus_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(kernel->sub_mu);
+    const auto it = kernel->subscriptions.find(handle);
+    if (it == kernel->subscriptions.end()) return;
+    bus_id = it->second;
+    kernel->subscriptions.erase(it);
+  }
+  kernel->core->events().unsubscribe(bus_id);
+}
+
+}  // extern "C"

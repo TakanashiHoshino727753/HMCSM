@@ -1,6 +1,6 @@
 # HMCSM（MSM-Rebuild）模块详细说明
 
-> 状态：架构定稿，暂不进入实现。  
+> 状态：架构定稿；实现进度见 [architecture-tree.md](architecture-tree.md) 的实现路线。  
 > 架构树、设计原则与总体架构见 [architecture-tree.md](architecture-tree.md)。
 
 ---

@@ -1,0 +1,9 @@
+build/
+node_modules/
+dist/
+*.log
+*.db
+*.db-wal
+*.db-shm
+.hmcsm/
+.DS_Store
