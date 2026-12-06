@@ -28,9 +28,9 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器，核心能�
 ## 2. 设计原则
 
 1. **内核是唯一能力源**：所有业务能力都在 Execution 层，Interface 只是壳。
-2. **调用链固定**：Interface → Control → Management → Execution；业务模块之间的跨模块调用必须经过 Management。
-3. **基础设施例外**：Storage、Logging、Tracing、Event Bus 作为注入的基础设施直接使用；涉及敏感数据与敏感操作时仍强制经过 Management。
-4. **事件默认旁路，敏感事件强制管控**：普通日志 / 指标事件走 Event Bus；鉴权、权限、进程杀停、文件删除 / 写入、配置写入、自动修复、备份恢复、实例增删、令牌变更等敏感事件必须经过 Management 与审计。
+2. **调用链固定**：外部入口统一为 Interface → Control → Management → Execution；内核内部普通操作可直接执行，敏感操作必须经过 Management。
+3. **普通与敏感分级**：Storage、Logging、Tracing、Event Bus 等普通读写 / 发布直接执行；敏感数据访问与敏感动作统一经 Management 做策略、权限与审计。
+4. **敏感清单明确**：鉴权与权限变更、进程杀停、文件删除 / 写入、配置写入、自动修复、备份恢复、实例 / 群组增删、令牌变更等，必须经过 Management 与审计。
 5. **本地直连、远程统一协议**：本地 GUI / CLI / TUI 与内核同进程，通过 C ABI 调用；远程端统一走 WSS + TLS + protobuf。
 6. **隐私优先、默认最小暴露**：默认只监听 127.0.0.1；身份与凭据字段加密；日志脱敏；无遥测；云端 AI 默认关闭。
 7. **实例照单全收**：一个实例 = 一个目录 + 一个 `server.jar` + 运行时状态；内部世界 / Mod / 插件不做强 schema，动态发现。
@@ -87,7 +87,8 @@ Update Checker
 
 ### 3.3 调用与事件
 
-- 命令 / 查询：Interface → Control → Management → Execution。
+- 外部命令 / 查询：Interface → Control → Management → Execution。
+- 内核内部：普通操作直接执行；敏感操作必须经过 Management 的策略、权限与审计。
 - 事件：Execution 发布到 Event Bus；普通事件直接推送订阅者，敏感事件先经 Management 策略与审计。
 - 审计：敏感命令与敏感事件都写入 Audit Store。
 - 长任务：统一提交到 Job Center，返回 Job ID，通过事件推送进度。
