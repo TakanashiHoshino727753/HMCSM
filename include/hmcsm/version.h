@@ -1,0 +1,6 @@
+#pragma once
+
+#define HMCSM_VERSION_MAJOR 0
+#define HMCSM_VERSION_MINOR 1
+#define HMCSM_VERSION_PATCH 0
+#define HMCSM_VERSION_STRING "0.1.0"
