@@ -1,0 +1,184 @@
+# HMCSM（MSM-Rebuild）架构树
+
+> 状态：架构定稿，暂不进入实现。  
+> 本文档只保留架构树、设计原则与总体架构；逐模块详细解释见 [module-reference.md](module-reference.md)。
+
+---
+
+## 1. 项目定位
+
+HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器，核心能力包括：
+
+- 服务端实例的创建、导入、启停、配置、Mod / 插件、世界、备份、监控与自动修复
+- 本机单程序直接控制，同时可被桌面远控端、Android 远控端、WebUI、机器人接入
+- C++ 首发，Rust 作为同协议、同 C ABI 的可替换内核
+- 本地优先、隐私优先，不依赖任何外部服务即可完整运行
+
+非目标：
+
+- 不做 Minecraft 客户端启动器
+- 不做基岩版（BDS）
+- v1 不做程序自动更新，只做版本检查提示
+- v1 不做多控制器聚合，但协议与界面预留
+- v1 不做 iOS / macOS，只预留
+
+---
+
+
+## 2. 设计原则
+
+1. **内核是唯一能力源**：所有业务能力都在 Execution 层，Interface 只是壳。
+2. **调用链固定**：外部入口统一为 Interface → Control → Management → Execution；内核内部普通操作可直接执行，敏感操作必须经过 Management。
+3. **普通与敏感分级**：Storage、Logging、Tracing、Event Bus 等普通读写 / 发布直接执行；敏感数据访问与敏感动作统一经 Management 做策略、权限与审计。
+4. **敏感清单明确**：鉴权与权限变更、进程杀停、文件删除 / 写入、配置写入、自动修复、备份恢复、实例 / 群组增删、令牌变更等，必须经过 Management 与审计。
+5. **本地直连、远程统一协议**：本地 GUI / CLI / TUI 与内核同进程，通过 C ABI 调用；远程端统一走 WSS + TLS + protobuf。
+6. **隐私优先、默认最小暴露**：默认只监听 127.0.0.1；身份与凭据字段加密；日志脱敏；无遥测；云端 AI 默认关闭。
+7. **实例照单全收**：一个实例 = 一个目录 + 一个 `server.jar` + 运行时状态；内部世界 / Mod / 插件不做强 schema，动态发现。
+8. **状态、任务、事件、身份、恢复优先**：这五类基础能力先于业务功能定义。
+9. **可替换内核**：C++ / Rust 共用同一 C ABI 与 protobuf 协议，GUI 不感知内核语言。
+10. **插件隔离**：所有插件 / 扩展运行在独立进程，通过 IPC 与控制内核交互。
+
+---
+
+
+## 3. 总体架构
+
+### 3.1 分层
+
+```text
+┌──────────────────────────────────────────────────────────────┐
+│ Interface                                                    │
+│  CLI / TUI / Desktop GUI / WebUI / Robot Reply               │
+└───────────────┬──────────────────────────────────────────────┘
+                │ 本机 C ABI 直连 ｜ 远程 WSS + TLS + protobuf
+┌───────────────▼──────────────────────────────────────────────┐
+│ Control                                                      │
+│  Local Direct Connection                                     │
+│  Remote Connection Interface (API)                           │
+│    ├─ WebUI                                                  │
+│    ├─ Remote（桌面 / Android）                               │
+│    └─ Adapters（NapCat / OneBot / Webhook）                   │
+└───────────────┬──────────────────────────────────────────────┘
+┌───────────────▼──────────────────────────────────────────────┐
+│ Management                                                   │
+│  Process Supervisor / Path Guard / Resource Governor         │
+│  Invocation Bus / Policy Engine / Port Allocator             │
+│  Risk & Approval Engine                                      │
+└───────────────┬──────────────────────────────────────────────┘
+┌───────────────▼──────────────────────────────────────────────┐
+│ Execution                                                    │
+│  Download / Server / Settings / Performance / File           │
+│  AI / Other Managers / Proxy & Network                       │
+└──────────────────────────────────────────────────────────────┘
+
+横向基础服务（被以上各层注入使用）：
+Instance & Group Registry / Job Center / Event Bus / Identity
+Logging & Audit & Tracing / Storage / Secrets / Shared Cache
+Backup / Scheduler / Notification / Trash & GC / Plugin Host
+Update Checker
+```
+
+### 3.2 进程形态
+
+- **本机单程序**：GUI / CLI / TUI 与内核在同一进程；跨语言时通过 C ABI 链接。
+- **远程前端**：桌面远控端、Android 远控端、WebUI、机器人都作为独立客户端，通过远程 API 接入。
+- **headless**：Linux 服务端可无 GUI 运行，仅提供远程 API。
+- **插件进程**：所有插件 / 扩展运行在独立进程，通过 IPC 与内核通信。
+- **代理解耦**：插件、机器人适配器、下载源适配器等外部集成均以进程或适配器形式隔离。
+
+### 3.3 调用与事件
+
+- 外部命令 / 查询：Interface → Control → Management → Execution。
+- 内核内部：普通操作直接执行；敏感操作必须经过 Management 的策略、权限与审计。
+- 事件：Execution 发布到 Event Bus；普通事件直接推送订阅者，敏感事件先经 Management 策略与审计。
+- 审计：敏感命令与敏感事件都写入 Audit Store。
+- 长任务：统一提交到 Job Center，返回 Job ID，通过事件推送进度。
+
+---
+
+
+## 4. 模块总览
+
+```text
+HMCSM
+├─ Interface
+│  ├─ Shared UI Core
+│  ├─ CLI
+│  ├─ TUI
+│  ├─ Desktop GUI（Flutter）
+│  ├─ WebUI（React + TypeScript）
+│  └─ Robot Reply
+├─ Control
+│  ├─ Local Direct（C ABI）
+│  ├─ Remote API
+│  │  ├─ Transport
+│  │  ├─ Auth & Session
+│  │  ├─ Command Router
+│  │  ├─ Event Stream
+│  │  ├─ File Transfer
+│  │  ├─ Static Hosting
+│  │  └─ Enrollment / Pairing
+│  └─ Adapters（OneBot / NapCat / Webhook）
+├─ Management
+│  ├─ Process Supervisor
+│  ├─ Path Guard
+│  ├─ Resource Governor
+│  ├─ Invocation Bus
+│  ├─ Policy Engine
+│  ├─ Port Allocator
+│  └─ Risk & Approval Engine
+├─ Kernel Base Services
+│  ├─ Instance & Group Registry
+│  ├─ Job Center
+│  ├─ Event Bus
+│  ├─ Identity / Auth / Session
+│  ├─ Logging / Audit / Tracing
+│  ├─ Storage Service
+│  ├─ Secrets & Certificate Manager
+│  ├─ Shared Artifact Cache
+│  ├─ Backup Manager
+│  ├─ Scheduler
+│  ├─ Notification Center
+│  ├─ Trash & GC
+│  ├─ Plugin Host
+│  └─ Update Checker
+├─ Execution
+│  ├─ Download Manager
+│  ├─ Server Manager
+│  ├─ Settings Editor
+│  ├─ Performance Monitor
+│  ├─ File Service
+│  ├─ AI Integration
+│  ├─ Other Manager Adapters
+│  └─ Proxy / Network Manager
+└─ Platform
+   ├─ Service Installer
+   ├─ Packaging & Release
+   └─ Diagnostics
+```
+
+---
+
+
+## 5. 模块索引
+
+| 层 / 部分 | 内容 | 详细说明 |
+|---|---|---|
+| Interface | CLI / TUI / Desktop GUI / WebUI / Robot、功能矩阵 | [module-reference.md](module-reference.md) 第 1 章 |
+| Control | Local Direct（C ABI）、Remote API、鉴权、配对、适配器 | 第 2 章 |
+| Management | 进程 / 路径 / 资源管控、调用总线、策略、风险审批 | 第 3 章 |
+| Kernel 基础服务 | 实例与群组、Job、事件、身份、日志、存储、备份、调度、通知、插件、更新 | 第 4 章 |
+| Execution | Download、Server、Settings、Performance、File、AI、其他管理器、代理群组 | 第 5 章 |
+| 数据与协议 | 数据模型、C ABI、远程协议、存储、安全、部署、非功能 | 第 6–11 章 |
+| 待定与术语 | 待定项、术语 | 第 12–13 章 |
+
+## 6. 建议实现路线
+
+- **M0 骨架**：C++ 内核 + C ABI + SQLite + 单实例生命周期 + CLI / 日志 / 事件 + 最小 Flutter / React
+- **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
+- **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
+- **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters
+
+模块全部保留，只排实现顺序。
+
+---
