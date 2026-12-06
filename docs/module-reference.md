@@ -1,186 +1,34 @@
-# HMCSM（MSM-Rebuild）架构与模块说明
+# HMCSM（MSM-Rebuild）模块详细说明
 
 > 状态：架构定稿，暂不进入实现。  
-> 范围：Windows / Linux 本地端，Android 远控端，WebUI，机器人；iOS / macOS 预留。  
-> 目标：本文档作为后续设计、拆任务与实现的唯一架构基线。
+> 架构树、设计原则与总体架构见 [architecture-tree.md](architecture-tree.md)。
 
 ---
 
-## 1. 项目定位
+## 1. Interface 层
 
-HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器，核心能力包括：
-
-- 服务端实例的创建、导入、启停、配置、Mod / 插件、世界、备份、监控与自动修复
-- 本机单程序直接控制，同时可被桌面远控端、Android 远控端、WebUI、机器人接入
-- C++ 首发，Rust 作为同协议、同 C ABI 的可替换内核
-- 本地优先、隐私优先，不依赖任何外部服务即可完整运行
-
-非目标：
-
-- 不做 Minecraft 客户端启动器
-- 不做基岩版（BDS）
-- v1 不做程序自动更新，只做版本检查提示
-- v1 不做多控制器聚合，但协议与界面预留
-- v1 不做 iOS / macOS，只预留
-
----
-
-## 2. 设计原则
-
-1. **内核是唯一能力源**：所有业务能力都在 Execution 层，Interface 只是壳。
-2. **调用链固定**：外部入口统一为 Interface → Control → Management → Execution；内核内部普通操作可直接执行，敏感操作必须经过 Management。
-3. **普通与敏感分级**：Storage、Logging、Tracing、Event Bus 等普通读写 / 发布直接执行；敏感数据访问与敏感动作统一经 Management 做策略、权限与审计。
-4. **敏感清单明确**：鉴权与权限变更、进程杀停、文件删除 / 写入、配置写入、自动修复、备份恢复、实例 / 群组增删、令牌变更等，必须经过 Management 与审计。
-5. **本地直连、远程统一协议**：本地 GUI / CLI / TUI 与内核同进程，通过 C ABI 调用；远程端统一走 WSS + TLS + protobuf。
-6. **隐私优先、默认最小暴露**：默认只监听 127.0.0.1；身份与凭据字段加密；日志脱敏；无遥测；云端 AI 默认关闭。
-7. **实例照单全收**：一个实例 = 一个目录 + 一个 `server.jar` + 运行时状态；内部世界 / Mod / 插件不做强 schema，动态发现。
-8. **状态、任务、事件、身份、恢复优先**：这五类基础能力先于业务功能定义。
-9. **可替换内核**：C++ / Rust 共用同一 C ABI 与 protobuf 协议，GUI 不感知内核语言。
-10. **插件隔离**：所有插件 / 扩展运行在独立进程，通过 IPC 与控制内核交互。
-
----
-
-## 3. 总体架构
-
-### 3.1 分层
-
-```text
-┌──────────────────────────────────────────────────────────────┐
-│ Interface                                                    │
-│  CLI / TUI / Desktop GUI / WebUI / Robot Reply               │
-└───────────────┬──────────────────────────────────────────────┘
-                │ 本机 C ABI 直连 ｜ 远程 WSS + TLS + protobuf
-┌───────────────▼──────────────────────────────────────────────┐
-│ Control                                                      │
-│  Local Direct Connection                                     │
-│  Remote Connection Interface (API)                           │
-│    ├─ WebUI                                                  │
-│    ├─ Remote（桌面 / Android）                               │
-│    └─ Adapters（NapCat / OneBot / Webhook）                   │
-└───────────────┬──────────────────────────────────────────────┘
-┌───────────────▼──────────────────────────────────────────────┐
-│ Management                                                   │
-│  Process Supervisor / Path Guard / Resource Governor         │
-│  Invocation Bus / Policy Engine / Port Allocator             │
-│  Risk & Approval Engine                                      │
-└───────────────┬──────────────────────────────────────────────┘
-┌───────────────▼──────────────────────────────────────────────┐
-│ Execution                                                    │
-│  Download / Server / Settings / Performance / File           │
-│  AI / Other Managers / Proxy & Network                       │
-└──────────────────────────────────────────────────────────────┘
-
-横向基础服务（被以上各层注入使用）：
-Instance & Group Registry / Job Center / Event Bus / Identity
-Logging & Audit & Tracing / Storage / Secrets / Shared Cache
-Backup / Scheduler / Notification / Trash & GC / Plugin Host
-Update Checker
-```
-
-### 3.2 进程形态
-
-- **本机单程序**：GUI / CLI / TUI 与内核在同一进程；跨语言时通过 C ABI 链接。
-- **远程前端**：桌面远控端、Android 远控端、WebUI、机器人都作为独立客户端，通过远程 API 接入。
-- **headless**：Linux 服务端可无 GUI 运行，仅提供远程 API。
-- **插件进程**：所有插件 / 扩展运行在独立进程，通过 IPC 与内核通信。
-- **代理解耦**：插件、机器人适配器、下载源适配器等外部集成均以进程或适配器形式隔离。
-
-### 3.3 调用与事件
-
-- 外部命令 / 查询：Interface → Control → Management → Execution。
-- 内核内部：普通操作直接执行；敏感操作必须经过 Management 的策略、权限与审计。
-- 事件：Execution 发布到 Event Bus；普通事件直接推送订阅者，敏感事件先经 Management 策略与审计。
-- 审计：敏感命令与敏感事件都写入 Audit Store。
-- 长任务：统一提交到 Job Center，返回 Job ID，通过事件推送进度。
-
----
-
-## 4. 模块总览
-
-```text
-HMCSM
-├─ Interface
-│  ├─ Shared UI Core
-│  ├─ CLI
-│  ├─ TUI
-│  ├─ Desktop GUI（Flutter）
-│  ├─ WebUI（React + TypeScript）
-│  └─ Robot Reply
-├─ Control
-│  ├─ Local Direct（C ABI）
-│  ├─ Remote API
-│  │  ├─ Transport
-│  │  ├─ Auth & Session
-│  │  ├─ Command Router
-│  │  ├─ Event Stream
-│  │  ├─ File Transfer
-│  │  ├─ Static Hosting
-│  │  └─ Enrollment / Pairing
-│  └─ Adapters（OneBot / NapCat / Webhook）
-├─ Management
-│  ├─ Process Supervisor
-│  ├─ Path Guard
-│  ├─ Resource Governor
-│  ├─ Invocation Bus
-│  ├─ Policy Engine
-│  ├─ Port Allocator
-│  └─ Risk & Approval Engine
-├─ Kernel Base Services
-│  ├─ Instance & Group Registry
-│  ├─ Job Center
-│  ├─ Event Bus
-│  ├─ Identity / Auth / Session
-│  ├─ Logging / Audit / Tracing
-│  ├─ Storage Service
-│  ├─ Secrets & Certificate Manager
-│  ├─ Shared Artifact Cache
-│  ├─ Backup Manager
-│  ├─ Scheduler
-│  ├─ Notification Center
-│  ├─ Trash & GC
-│  ├─ Plugin Host
-│  └─ Update Checker
-├─ Execution
-│  ├─ Download Manager
-│  ├─ Server Manager
-│  ├─ Settings Editor
-│  ├─ Performance Monitor
-│  ├─ File Service
-│  ├─ AI Integration
-│  ├─ Other Manager Adapters
-│  └─ Proxy / Network Manager
-└─ Platform
-   ├─ Service Installer
-   ├─ Packaging & Release
-   └─ Diagnostics
-```
-
----
-
-## 5. Interface 层
-
-### 5.1 Shared UI Core
+### 1.1 Shared UI Core
 
 - 设计系统与 Design Tokens、暗 / 亮主题、动效规范、图标集
 - i18n、错误 / 空态 / 加载态、权限感知、断线重连提示
 - 桌面通知、WebUI 通知中心、移动端适配
 - 统一事件模型与状态同步策略
 
-### 5.2 CLI
+### 1.2 CLI
 
 - 命令树、子命令、参数校验
 - 输出格式（human / JSON / YAML）、稳定退出码
 - Shell 补全、配置文件、非交互模式
 - 目标选择（本地 / 远程）、令牌处理、脚本化
 
-### 5.3 TUI（Text Line Interface）
+### 1.3 TUI（Text Line Interface）
 
 - 全屏终端界面，与 CLI 分离
 - 页面 / 面板布局、键位 / 鼠标、主题
 - 实例列表 / 详情、控制台、日志搜索
 - Job / 备份 / 性能面板、会话保持
 
-### 5.4 Desktop GUI（Flutter）
+### 1.4 Desktop GUI（Flutter）
 
 - 应用壳 / 导航、实例仪表盘、控制台
 - 文件编辑器、Mod 浏览器、世界 / 玩家
@@ -188,7 +36,7 @@ HMCSM
 - 首启向导、托盘 / 通知、深链
 - Android 响应式、触控、后台连接适配
 
-### 5.5 WebUI（React + TypeScript）
+### 1.5 WebUI（React + TypeScript）
 
 - 独立 Web 前端，由控制器内置 HTTP 服务托管
 - 路由、登录流程、仪表盘、控制台
@@ -196,7 +44,7 @@ HMCSM
 - Job / 备份 / 设置 / 用户管理
 - 通知中心、响应式 / PWA、WS 重连、主题 / i18n
 
-### 5.6 Robot Reply
+### 1.6 Robot Reply
 
 - 消息格式化（Markdown / 卡片）
 - 命令解析、聊天用户映射、权限映射
@@ -204,7 +52,7 @@ HMCSM
 - 多机器人 / 多群、状态探测
 - 适配器接口（OneBot v11 / v12 / Webhook）
 
-### 5.7 功能矩阵
+### 1.7 功能矩阵
 
 | 能力 | CLI | TUI | GUI | WebUI | Android | Robot |
 |---|---|---|---|---|---|---|
@@ -231,9 +79,10 @@ HMCSM
 
 ---
 
-## 6. Control 层
 
-### 6.1 Local Direct（C ABI）
+## 2. Control 层
+
+### 2.1 Local Direct（C ABI）
 
 - ABI 版本与能力协商
 - 不透明句柄 / 对象模型
@@ -243,7 +92,7 @@ HMCSM
 - 线程模型与亲和性
 - 错误码映射、ABI 稳定性与弃用策略
 
-### 6.2 Remote API
+### 2.2 Remote API
 
 - 传输：WSS、TLS 1.3、protobuf 长度前缀帧、心跳、背压
 - 证书管理：自签 / 导入 / 轮换
@@ -253,7 +102,7 @@ HMCSM
 - WebUI 静态资源托管
 - 安全头、CORS、CSRF
 
-### 6.3 Auth & Session
+### 2.3 Auth & Session
 
 - 账号密码登录，Argon2id 哈希
 - 短期会话 + 刷新令牌
@@ -265,7 +114,7 @@ HMCSM
 - 会话撤销、设备管理
 - 审计钩子
 
-### 6.4 Enrollment / Pairing
+### 2.4 Enrollment / Pairing
 
 - 二维码：地址、端口、一次性令牌、证书指纹、过期时间
 - 手动：地址 + 令牌 + 指纹确认
@@ -274,7 +123,7 @@ HMCSM
 - 设备 / 会话列表与撤销
 - 多控制器 Profile 预留
 
-### 6.5 Adapters
+### 2.5 Adapters
 
 - OneBot v11 / v12、NapCat、Webhook
 - 入站消息解析、出站消息格式化
@@ -282,13 +131,13 @@ HMCSM
 - 适配器身份与聊天身份提取
 - 与 Risk & Approval Engine、Robot Access Control 集成
 
-### 6.6 API 命名空间
+### 2.6 API 命名空间
 
 `auth` / `instances` / `groups` / `console` / `files` / `downloads` / `mods` / `worlds` / `players` / `performance` / `jobs` / `events` / `settings` / `ai` / `backup` / `scheduler` / `notifications` / `other-managers` / `system`
 
 每个命名空间定义 command / query / event 三类接口。
 
-### 6.7 命令路由与错误
+### 2.7 命令路由与错误
 
 - 请求 ID / 关联 ID、方法分发、Schema 校验
 - 权限钩子、幂等键、超时 / 取消
@@ -297,9 +146,10 @@ HMCSM
 
 ---
 
-## 7. Management 层
 
-### 7.1 Process Supervisor
+## 3. Management 层
+
+### 3.1 Process Supervisor
 
 - 每实例 OS 身份、降权、Capabilities
 - Windows 受限令牌 / AppContainer / Job Object
@@ -307,7 +157,7 @@ HMCSM
 - 孤儿进程、重启接管、信号映射、退出码语义、崩溃处理
 - 拒绝降级时阻止启动；允许降级时显著标注风险
 
-### 7.2 Path Guard
+### 3.2 Path Guard
 
 - 允许根目录、路径规范化
 - openat2 / Landlock / ACL
@@ -315,33 +165,33 @@ HMCSM
 - 长路径 / UNC / 大小写差异
 - 配额与访问审计
 
-### 7.3 Resource Governor
+### 3.3 Resource Governor
 
 - CPU 配额 / 亲和、内存 / 交换、磁盘配额、IO 优先级、网络 QoS、进程数
 - cgroups v2 / Job Object
 - 默认软限制（只告警不强制），可按实例切换硬限制
 - OOM 策略、超限监控、降级模式
 
-### 7.4 Invocation Bus
+### 3.4 Invocation Bus
 
 - 模块注册表、能力声明、依赖图、生命周期
 - 调用上下文：调用者、用户、实例、trace_id
 - 策略缓存、超时 / 取消 / 熔断 / 限流 / 并发上限
 - 循环检测、审计与用量、版本协商
 
-### 7.5 Policy Engine
+### 3.5 Policy Engine
 
 - ACL、配额、限流、风险钩子
 - RBAC 预留
 - 按实例 / 用户 / 渠道的策略覆盖
 
-### 7.6 Port Allocator
+### 3.6 Port Allocator
 
 - 端口范围、冲突检测、预留 / 释放
 - 默认从 25565 起自动递增，创建时允许手改
 - 可选 UPnP
 
-### 7.7 Risk & Approval Engine
+### 3.7 Risk & Approval Engine
 
 - 统一风险等级：L0 只读、L1 低、L2 中、L3 高、L4 严重
 - 默认策略：L0 / L1 自动 + 审计；L2 按实例策略；L3 / L4 必须审批；L4 可要求双人审批
@@ -352,9 +202,10 @@ HMCSM
 
 ---
 
-## 8. Kernel 基础服务
 
-### 8.1 Instance & Group Registry
+## 4. Kernel 基础服务
+
+### 4.1 Instance & Group Registry
 
 **实例定义**：一个实例 = 一个目录 + 一个 `server.jar` + 运行时状态；内部世界 / Mod / 插件不做强 schema，动态发现；允许自定义启动命令。
 
@@ -374,7 +225,7 @@ HMCSM
 - Group Member：实例 id、权重、默认服、回退服
 - 组级权限、组级备份、组级通知
 
-### 8.2 Job Center
+### 4.2 Job Center
 
 - Job Model：id、类型、目标实例 / 群组、状态、进度 / 步骤、优先级、发起人、结果 / 错误、可取消、幂等键
 - Queue & Scheduling：全局 / 每实例并发上限、优先级、DAG 依赖、公平调度
@@ -384,7 +235,7 @@ HMCSM
 - API & Events：提交 / 查询 / 取消 / 重试、进度事件、去重
 - Policy & Quota、Retention
 
-### 8.3 Event Bus
+### 4.3 Event Bus
 
 - Event Model：id、类型、来源、实例 / 群组、严重级别、时间戳、trace_id、payload、序号
 - Categories：状态、控制台 / 日志、指标、Job 进度、通知、审计、安全敏感
@@ -397,7 +248,7 @@ HMCSM
 - Security：发布前脱敏、按订阅者鉴权
 - Delivery：日志类至多一次，关键事件至少一次
 
-### 8.4 Identity / Auth / Session
+### 4.4 Identity / Auth / Session
 
 - User Model：账号、显示名、Argon2id 哈希、状态、创建时间、最近登录、角色（预留）
 - First Run：管理员初始化、无默认密码、headless 一次性 setup token
@@ -406,7 +257,7 @@ HMCSM
 - Authorization：默认单管理员；RBAC 预留；路由 / 模块 / 实例级检查挂接点
 - Brute-force Guard、Secrets、Audit、Recovery（本地 CLI 重置密码）
 
-### 8.5 Logging / Audit / Tracing
+### 4.5 Logging / Audit / Tracing
 
 - 结构化日志：时间、级别、模块、实例、trace / span、消息、结构化字段
 - Sinks：stderr、轮转文件、SQLite / 追加文件、UI 实时流
@@ -422,7 +273,7 @@ HMCSM
 
 **保留策略**：审计永久保留（只归档压缩，不自动删）；普通日志 30 天；指标 7 天；超过全局磁盘上限时先清理最旧的非审计数据。
 
-### 8.6 Storage Service
+### 4.6 Storage Service
 
 - Repository 抽象、SQLite WAL 引擎、SQLCipher 全库加密
 - 密钥管理：OS 凭据库、轮换
@@ -433,7 +284,7 @@ HMCSM
 - 日志存储：分段 + 索引
 - 保留 / GC、导入 / 导出、崩溃恢复
 
-### 8.7 Secrets & Certificate Manager
+### 4.7 Secrets & Certificate Manager
 
 - OS 凭据库托管主密钥
 - 敏感字段加密、令牌哈希存储
@@ -441,14 +292,14 @@ HMCSM
 - SMTP、S3、CurseForge API Key、机器人令牌等凭据
 - 内存清零、日志脱敏
 
-### 8.8 Shared Artifact Cache
+### 4.8 Shared Artifact Cache
 
 - 仅共享 Java 运行时与 Libraries；Mod 与服务端核心按实例独立
 - 目录：`cache/java/`、`cache/libraries/`、`cache/downloads/`
 - Cache Index：哈希、来源、版本、大小、最近使用、引用实例
 - Refcount + LRU GC、Single-flight、完整性校验、离线模式、容量上限
 
-### 8.9 Backup Manager
+### 4.9 Backup Manager
 
 - Scope：世界、配置、Mod / 插件、整个实例、数据库、程序设置
 - Types：全量、增量、差异；更新 / 导入 / 自动修复前自动快照
@@ -459,7 +310,7 @@ HMCSM
 - 恢复：校验、dry-run、冲突处理、恢复到新路径、回滚
 - 完整性定期校验、损坏检测、修复
 
-### 8.10 Scheduler
+### 4.10 Scheduler
 
 - 触发器：cron、固定间隔、一次性；时区与夏令时
 - 任务类型：启停 / 重启、备份、执行命令、更新检查、清理、自定义 Job
@@ -468,7 +319,7 @@ HMCSM
 - 持久化、启停、下次运行时间、历史
 - 维护窗口、静音时段、依赖实例状态、失败通知
 
-### 8.11 Notification Center
+### 4.11 Notification Center
 
 - 渠道：桌面 / WebUI、机器人、Webhook、邮件
 - 事件订阅：崩溃、启停、备份结果、Job 失败、磁盘不足、鉴权失败、更新可用、看门狗重启、自动修复
@@ -478,14 +329,14 @@ HMCSM
 - 交互动作：机器人按钮批准 / 重试 / 停止，接 Risk & Approval Engine
 - 隐私：脱敏、禁止密钥外发
 
-### 8.12 Trash & GC
+### 4.12 Trash & GC
 
 - 软删除标记、隐藏、运行时释放
 - 回收站保留 7 天（可配置）
 - 小实例删除前自动备份；超过容量阈值只标记
 - 到期物理删除、磁盘配额清理、审计
 
-### 8.13 Plugin Host
+### 4.13 Plugin Host
 
 - 所有插件 / 扩展运行在独立进程，通过 IPC 通信
 - Manifest：id、版本、API 版本、能力、权限、入口、依赖、签名
@@ -498,7 +349,7 @@ HMCSM
 - 事件订阅、命令注册、UI 插槽、AI 工具注册
 - API 版本 / 弃用 / 兼容性
 
-### 8.14 Update Checker
+### 4.14 Update Checker
 
 - 仅检查提示，不自动下载
 - 手动触发检查；请求携带当前版本号
@@ -508,7 +359,7 @@ HMCSM
 - 隐私：不上报设备信息；离线不报错
 - 协议 / ABI 版本不匹配提示
 
-### 8.15 Robot Access Control（QQ 权限体系）
+### 4.15 Robot Access Control（QQ 权限体系）
 
 - Adapter Identity：机器人账号、OneBot 连接状态、平台能力
 - Chat Identity：QQ 用户、群号、群角色、昵称
@@ -525,9 +376,10 @@ HMCSM
 
 ---
 
-## 9. Execution 层
 
-### 9.1 Download Manager
+## 5. Execution 层
+
+### 5.1 Download Manager
 
 - Source Adapter 契约：`capabilities` / `search` / `versions` / `resolve` / `downloadUrl` / `checksums` / `license` / `health`
 - 适配器：Adoptium、Mojang、PaperMC、Fabric、Forge、NeoForge、Modrinth、CurseForge、Generic URL / 镜像
@@ -541,7 +393,7 @@ HMCSM
 - Packer：服务端 / 客户端 / 两者可选；zip / CurseForge manifest / Modrinth mrpack；side 判定、依赖闭包、包含 / 排除、覆盖文件、元数据、可复现哈希、签名
 - 集成：Shared Artifact Cache、Job Center、Event Bus、Settings
 
-### 9.2 Server Manager
+### 5.2 Server Manager
 
 **Server Control**
 
@@ -642,7 +494,7 @@ HMCSM
 - 规则目录：EULA、属性、端口、Java、缺失 / 错误 / 客户端 Mod、重复、冲突
 - 默认低风险自动执行，高风险走 Risk & Approval Engine
 
-### 9.3 Settings Editor
+### 5.3 Settings Editor
 
 - Schema Registry：全局 / 实例 / 模块 / UI
 - Layered Resolution：默认 → 全局 → 实例 → 运行时覆盖
@@ -650,7 +502,7 @@ HMCSM
 - Migration、Secrets Masking、Change Events & Audit
 - User Preferences 与系统设置分离、Feature Flags
 
-### 9.4 Performance Monitor
+### 5.4 Performance Monitor
 
 - Collector Registry、System / Process / MC / JVM Collector
 - Metric Registry、Sampling & Rollup
@@ -658,7 +510,7 @@ HMCSM
 - Alert Rule Engine、Crash Snapshot、Export
 - Self-Monitoring（控制器自身 CPU / 内存、队列延迟、DB 大小）
 
-### 9.5 File Service
+### 5.5 File Service
 
 - Path Model、Path Guard Integration
 - Streaming Read / Write、Locking
@@ -669,7 +521,7 @@ HMCSM
 - Search & Batch、File Watching
 - Risk & Audit：删除 / 覆盖按风险等级审批与审计
 
-### 9.6 AI Integration
+### 5.6 AI Integration
 
 - Model Router：轻量版接外部 Ollama / OpenAI 兼容；完整版分内置模型版与下载模型版
 - 云端默认关闭，用户显式开启；发送前强制脱敏
@@ -681,7 +533,7 @@ HMCSM
 - Dry-Run / Simulation、Audit / Trace、Prompt Templates
 - 模型缓存 / 下载（下载模型版）
 
-### 9.7 Other Manager Adapters
+### 5.7 Other Manager Adapters
 
 - Adapter Contract：能力发现、导入、导出、控制
 - MCSManager、Pterodactyl / Pelican、AMP、Generic Package
@@ -691,7 +543,7 @@ HMCSM
 - Bidirectional API：对外暴露 HMCSM API
 - Compatibility Matrix
 
-### 9.8 Proxy / Network Manager
+### 5.8 Proxy / Network Manager
 
 - Group Registry 与拓扑
 - Proxy Provisioning：Velocity / BungeeCord 版本、插件、初始配置
@@ -703,7 +555,8 @@ HMCSM
 
 ---
 
-## 10. 核心数据模型
+
+## 6. 核心数据模型
 
 | 实体 | 关键字段 |
 |---|---|
@@ -740,9 +593,10 @@ HMCSM
 
 ---
 
-## 11. 协议与接口
 
-### 11.1 C ABI
+## 7. 协议与接口
+
+### 7.1 C ABI
 
 - 稳定 C 函数表，不透明句柄
 - 版本号 + 能力协商
@@ -752,7 +606,7 @@ HMCSM
 - 线程模型与亲和性
 - 错误码与消息键分离
 
-### 11.2 远程协议
+### 7.2 远程协议
 
 - WebSocket over TLS 1.3
 - protobuf 长度前缀帧
@@ -763,14 +617,14 @@ HMCSM
 - 协议版本协商与弃用策略
 - 文件分块上传 / 下载、续传、校验和
 
-### 11.3 事件
+### 7.3 事件
 
 - 普通事件：Event Bus 直接推送
 - 敏感事件：强制经过 Management 策略与审计
 - 事件分类：状态、日志、指标、Job、通知、审计、安全
 - 投递语义：日志类至多一次；关键事件至少一次
 
-### 11.4 配对
+### 7.4 配对
 
 - 二维码 / 手动 / mDNS 三种方式
 - 一次性令牌 + 证书指纹 + 过期时间
@@ -779,7 +633,8 @@ HMCSM
 
 ---
 
-## 12. 存储与加密
+
+## 8. 存储与加密
 
 - 默认 SQLite WAL + SQLCipher 全库加密
 - 指标 / 日志走追加式分段文件，按 1s / 10s / 1m / 1h rollup
@@ -791,7 +646,8 @@ HMCSM
 
 ---
 
-## 13. 安全与隐私
+
+## 9. 安全与隐私
 
 - **默认暴露面**：仅监听 127.0.0.1；远程需显式开启并配 TLS；支持反向代理 / 隧道
 - **认证**：密码 + 会话、API 令牌、可选 mTLS；Argon2id；限流 / 锁定 / 审计
@@ -807,9 +663,10 @@ HMCSM
 
 ---
 
-## 14. 运行与部署
 
-### 14.1 平台
+## 10. 运行与部署
+
+### 10.1 平台
 
 - Windows 10/11：本地 GUI + TUI + CLI + 内核，安装器 + 便携包
 - Linux：本地 GUI + TUI + CLI + headless，安装包 + 便携 tar
@@ -817,14 +674,14 @@ HMCSM
 - iOS / macOS：预留，复用 Flutter
 - 多控制器：v1 单控制器，协议与 UI 预留
 
-### 14.2 单程序形态
+### 10.2 单程序形态
 
 - GUI / CLI / TUI 与内核同进程，通过 C ABI 链接
 - 远程端独立进程，通过 WSS + TLS + protobuf
 - 插件独立进程，通过 IPC
 - 控制器内置 HTTP 服务托管 WebUI
 
-### 14.3 生命周期
+### 10.3 生命周期
 
 - 首启向导：管理员、数据目录、端口、TLS
 - systemd / Windows 服务、开机自启
@@ -834,7 +691,8 @@ HMCSM
 
 ---
 
-## 15. 非功能要求
+
+## 11. 非功能要求
 
 - **性能**：Management 热路径只做缓存策略判断；审计 / 用量异步；下载 / 指标 / 日志全部流式；GUI 不阻塞主线程
 - **可靠性**：Job 持久化与续跑；控制器重启可接管运行中的 MC 进程；配置原子写；备份校验
@@ -846,18 +704,8 @@ HMCSM
 
 ---
 
-## 16. 建议实现路线（本文档不进入实现）
 
-- **M0 骨架**：C++ 内核 + C ABI + SQLite + 单实例生命周期 + CLI / 日志 / 事件 + 最小 Flutter / React
-- **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
-- **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
-- **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters
-
-模块全部保留，只排实现顺序。
-
----
-
-## 17. 待定项
+## 12. 待定项
 
 - C ABI 具体函数表与 protobuf schema
 - 插件 IPC 协议、沙箱能力边界、签名与分发细节
@@ -872,7 +720,8 @@ HMCSM
 
 ---
 
-## 18. 术语
+
+## 13. 术语
 
 - **Instance**：一个 Minecraft 服务端实例，一个目录 + 一个 `server.jar` + 运行时状态
 - **Group**：一个代理网络群组，包含一个 Velocity / BungeeCord 代理和若干后端实例
