@@ -51,6 +51,12 @@ class Storage {
   std::vector<json::Value> list_backups(const std::string& instance_id,
                                         int limit = 100);
 
+  // Java 运行时持久化。
+  void save_java_runtime(const std::string& id, int major,
+                         const std::string& version, const std::string& path,
+                         int64_t created_at, const json::Value& data);
+  std::vector<json::Value> list_java_runtimes(int limit = 100);
+
  private:
   void exec(const std::string& sql);
   void get_instance_locked(const std::string& id, bool include_deleted,

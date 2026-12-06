@@ -27,20 +27,21 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
   - Job Center：工作线程池、全局 / 每实例并发限制、进度、取消、幂等键、SQLite 持久化与重启恢复
   - Download Manager：HTTP / HTTPS、重定向、重试、进度、原子写入、SHA-256 校验、共享下载缓存
   - 源适配器：PaperMC Fill v3（服务端构建选择与 SHA-256）与 Adoptium（Java 运行时解析）；`create-from-source` 可直接下载 Paper 服务端并注册实例
+  - Java Manager：Adoptium 运行时安装、下载校验、tar.gz 安全解压（拒绝路径逃逸与链接文件）、启动验证与本地持久化；从源创建实例时自动匹配已安装 Java
   - Settings Editor：`server.properties` 读取 / 更新，保留注释并原子写入
   - File Service：Path Guard 约束下的目录浏览、读取、写入、删除
   - Backup Manager：本地全量快照、一致性命令（save-off / save-all / save-on）、ZIP 打包、JSON 清单与列表
   - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝
   - WebUI：React + TypeScript + Vite 工程骨架，可构建、可预览
-  - 测试：24 个单元 / 集成测试，包含真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份与 Job 恢复
+  - 测试：27 个单元 / 集成测试，包含真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复与 Java 安全解压
 - **尚未开始**
   - 远程 API、鉴权、配对与远程事件流（M2）
   - Flutter 桌面 / Android GUI（当前环境未提供 Flutter SDK）
   - 本地多进程控制与完整进程重连（当前仅同进程托管）
-  - Java 运行时安装与自动选择、Mod / 插件、世界与玩家、性能监控、WatchDog（后续 M1 / M3）
+  - Mod / 插件、世界与玩家、性能监控、WatchDog（后续 M1 / M3）
   - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64（后续里程碑）
 
-> M1 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前进程托管。CLI 的 `instance start` 仍是前台运行模式：同进程托管内核并转发控制台，Ctrl-C 优雅停止。
+> M1 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式：同进程托管内核并转发控制台，Ctrl-C 优雅停止。
 
 已确定的关键决策：
 
@@ -68,6 +69,8 @@ ctest --test-dir build --output-on-failure
 ./build/hmcsm --data-dir ~/.hmcsm version
 ./build/hmcsm --data-dir ~/.hmcsm instance create \
   --name paper-main --root ~/servers/paper-main --jar server.jar --memory 4096
+./build/hmcsm --data-dir ~/.hmcsm java install --major 21 --wait
+./build/hmcsm --data-dir ~/.hmcsm java list
 ./build/hmcsm --data-dir ~/.hmcsm instance create-from-source \
   --name paper-auto --root ~/servers/paper-auto \
   --source paper --mc-version 1.21.4 --memory 4096 --wait
@@ -94,7 +97,7 @@ cd webui && npm install && npm run build
 | `docs/module-reference.md` | 已完成 | 逐模块详细说明（含各级节点与叶子模块）、数据模型、协议、存储、安全、部署 |
 | `include/hmcsm/hmcsm.h` | M0–M1 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份 |
 | `include/hmcsm/version.h` | M0 已完成 | 版本宏 |
-| `src/core/` | M0–M1 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Management、Settings、File、Backup、C ABI |
+| `src/core/` | M0–M1 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、C ABI |
 | `src/cli/` | M0–M1 | 本地 CLI，仅通过 C ABI 访问内核 |
 | `tests/` | M0–M1 | JSON、事件总线、注册表、C ABI 启停 / stdin、Job、下载、源解析、配置、文件、备份测试 |
 | `webui/` | M0 骨架 | React + TypeScript + Vite WebUI；远程 API 尚未接入 |

@@ -362,6 +362,22 @@ char* hmcsm_backup_list(hmcsm_kernel* kernel, const char* id) {
   });
 }
 
+char* hmcsm_java_install(hmcsm_kernel* kernel, const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "java install spec is required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->java_install(spec).dump();
+  });
+}
+
+char* hmcsm_java_list(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return kernel->core->java_list().dump(); });
+}
+
 uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel, hmcsm_event_cb callback,
                                void* user_data) {
   if (kernel == nullptr || !kernel->core || callback == nullptr) return 0;

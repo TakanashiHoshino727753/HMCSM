@@ -96,6 +96,9 @@ HMCSM_API int hmcsm_instance_file_delete(hmcsm_kernel* kernel, const char* id,
                                         const char* relative_path);
 HMCSM_API char* hmcsm_backup_create(hmcsm_kernel* kernel, const char* id);
 HMCSM_API char* hmcsm_backup_list(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_java_install(hmcsm_kernel* kernel,
+                                   const char* spec_json);
+HMCSM_API char* hmcsm_java_list(hmcsm_kernel* kernel);
 
 /* 事件订阅：返回非 0 句柄；0 表示失败。 */
 HMCSM_API uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel,

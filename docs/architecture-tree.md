@@ -178,8 +178,8 @@ HMCSM
   - 已完成：C++ 内核、C ABI、SQLite、单实例生命周期、CLI、日志、事件、React WebUI 骨架、单元 / 集成测试
   - 待补：Flutter 骨架（当前构建环境未提供 Flutter SDK）
 - **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
-  - 已完成：Job Center、Download Manager、PaperMC Fill v3 / Adoptium 源适配器、从源创建实例、控制台 stdin、`server.properties` 编辑、Path Guard 文件服务、本地全量备份与清单、L0-L2 自动审计 / L3-L4 阻断
-  - 待补：Java 运行时安装与自动选择、Mod / 插件、世界 / 玩家、性能监控、审批 UI、增量备份、Range 续传
+  - 已完成：Job Center、Download Manager、PaperMC Fill v3 / Adoptium 源适配器、从源创建实例、Java 运行时安装与自动选择、控制台 stdin、`server.properties` 编辑、Path Guard 文件服务、本地全量备份与清单、L0-L2 自动审计 / L3-L4 阻断
+  - 待补：Mod / 插件、世界 / 玩家、性能监控、审批 UI、增量备份、Range 续传
 - **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
 - **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters
 

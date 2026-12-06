@@ -9,7 +9,7 @@
 namespace hmcsm {
 namespace {
 
-constexpr const char* kSchemaVersion = "2";
+constexpr const char* kSchemaVersion = "3";
 
 class Statement {
  public:
@@ -196,6 +196,17 @@ void Storage::migrate() {
   exec(
       "CREATE INDEX IF NOT EXISTS idx_backups_instance "
       "ON backups(instance_id, created_at DESC);");
+  exec(
+      "CREATE TABLE IF NOT EXISTS java_runtimes ("
+      "id TEXT PRIMARY KEY,"
+      "major INTEGER NOT NULL,"
+      "version TEXT NOT NULL,"
+      "path TEXT NOT NULL,"
+      "created_at INTEGER NOT NULL,"
+      "data TEXT NOT NULL);");
+  exec(
+      "CREATE INDEX IF NOT EXISTS idx_java_major "
+      "ON java_runtimes(major, created_at DESC);");
 
   Statement stmt(db_,
                  "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
@@ -528,6 +539,53 @@ std::vector<json::Value> Storage::list_backups(const std::string& instance_id,
   if (rc != SQLITE_DONE) {
     throw Error(kErrStorage,
                 std::string("failed to list backups: ") + sqlite3_errmsg(db_));
+  }
+  return out;
+}
+
+void Storage::save_java_runtime(const std::string& id, int major,
+                                const std::string& version,
+                                const std::string& path, int64_t created_at,
+                                const json::Value& data) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "INSERT INTO java_runtimes(id, major, version, path, created_at, data) "
+      "VALUES(?,?,?,?,?,?) "
+      "ON CONFLICT(id) DO UPDATE SET major=excluded.major, "
+      "version=excluded.version, path=excluded.path, "
+      "created_at=excluded.created_at, data=excluded.data;");
+  stmt.bind_text(1, id);
+  stmt.bind_int(2, major);
+  stmt.bind_text(3, version);
+  stmt.bind_text(4, path);
+  stmt.bind_int64(5, created_at);
+  stmt.bind_text(6, data.dump());
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to persist java runtime: ") +
+                    sqlite3_errmsg(db_));
+  }
+}
+
+std::vector<json::Value> Storage::list_java_runtimes(int limit) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (limit <= 0) limit = 100;
+  Statement stmt(
+      db_,
+      "SELECT data FROM java_runtimes ORDER BY created_at DESC LIMIT ?;");
+  stmt.bind_int(1, limit);
+  std::vector<json::Value> out;
+  int rc = SQLITE_ROW;
+  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    try {
+      out.push_back(json::Value::parse(column_text(stmt.get(), 0)));
+    } catch (const std::exception&) {
+    }
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage, std::string("failed to list java runtimes: ") +
+                                 sqlite3_errmsg(db_));
   }
   return out;
 }

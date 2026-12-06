@@ -25,6 +25,7 @@ Kernel::Kernel(std::string data_dir)
       files_(registry_, management_, logger_),
       settings_(registry_, management_, logger_),
       backups_(data_dir_, storage_, registry_, logger_, bus_),
+      java_(data_dir_, storage_, sources_, downloader_, logger_, bus_),
       jobs_(storage_, logger_, bus_) {
   // 默认 stderr 只输出 warn/error；文件日志仍保留 info。CLI / GUI 可再调整阈值。
   logger_.set_stderr_level(LogLevel::Warn);
@@ -308,6 +309,11 @@ json::Value Kernel::create_instance_from_source(const json::Value& spec) {
         const ResolvedSource resolved = sources_.resolve(query);
         ctx.check_cancel();
 
+        std::optional<json::Value> java_runtime;
+        if (spec.get_string("java").empty()) {
+          java_runtime = java_.find_for_major(query.java_major);
+        }
+
         json::Value create_spec = spec;
         create_spec.set("name", json::Value(spec.get_string("name")));
         create_spec.set("root_dir",
@@ -315,6 +321,10 @@ json::Value Kernel::create_instance_from_source(const json::Value& spec) {
                                                     spec.get_string("root"))));
         const std::string jar = spec.get_string("jar", "server.jar");
         create_spec.set("jar", json::Value(jar));
+        if (java_runtime.has_value()) {
+          create_spec.set("java",
+                          json::Value(java_runtime->get_string("java_bin")));
+        }
         const std::filesystem::path destination =
             std::filesystem::path(create_spec.get_string("root_dir")) / jar;
 
@@ -344,6 +354,9 @@ json::Value Kernel::create_instance_from_source(const json::Value& spec) {
         result.set("instance", std::move(instance));
         result.set("source", resolved.to_json());
         result.set("artifact", json::Value(path));
+        if (java_runtime.has_value()) {
+          result.set("java_runtime", *java_runtime);
+        }
         ctx.set_result(std::move(result));
         ctx.progress(1.0, "done");
       });
@@ -431,6 +444,34 @@ json::Value Kernel::create_backup(const std::string& id) {
 json::Value Kernel::list_backups(const std::string& id) {
   return backups_.list(id);
 }
+
+json::Value Kernel::java_install(const json::Value& spec) {
+  if (!spec.is_object()) {
+    throw_error(kErrInvalidArgument, "java install spec must be a JSON object");
+  }
+  JavaInstallSpec request;
+  request.major = static_cast<int>(
+      spec.get_int("major", spec.get_int("java_major", 21)));
+  request.os = spec.get_string("os", "linux");
+  request.arch = spec.get_string("arch", "x64");
+  request.vendor = spec.get_string("vendor", "eclipse");
+  const std::string idempotency_key = spec.get_string("idempotency_key");
+  const int priority = static_cast<int>(spec.get_int("priority", 0));
+  return jobs_.submit(
+      "java.install", "", idempotency_key, priority,
+      [this, request](JobContext& ctx) {
+        json::Value manifest = java_.install(
+            request,
+            [&](double progress, const std::string& step) {
+              ctx.progress(progress, step);
+            },
+            [&] { return ctx.cancel_requested(); });
+        ctx.set_result(std::move(manifest));
+        ctx.progress(1.0, "done");
+      });
+}
+
+json::Value Kernel::java_list() { return java_.list(); }
 
 void Kernel::handle_process_exit(const std::string& id, int exit_code,
                                  bool stop_requested) {

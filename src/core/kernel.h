@@ -11,6 +11,7 @@
 #include "core/file_service.h"
 #include "core/http.h"
 #include "core/instance_registry.h"
+#include "core/java_manager.h"
 #include "core/job.h"
 #include "core/logging.h"
 #include "core/management.h"
@@ -61,6 +62,8 @@ class Kernel {
   void file_delete(const std::string& id, const std::string& path);
   json::Value create_backup(const std::string& id);
   json::Value list_backups(const std::string& id);
+  json::Value java_install(const json::Value& spec);
+  json::Value java_list();
 
   void shutdown();
 
@@ -83,6 +86,7 @@ class Kernel {
   FileService files_;
   SettingsEditor settings_;
   BackupManager backups_;
+  JavaManager java_;
   JobCenter jobs_;
   std::mutex lifecycle_mu_;
   std::atomic<bool> shutting_down_{false};

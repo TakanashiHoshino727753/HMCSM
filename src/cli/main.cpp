@@ -29,7 +29,7 @@ const std::set<std::string> kValueOptions = {
     "data-dir", "name", "root", "jar", "java", "memory", "port",
     "tags",    "command", "lines", "url", "dest", "sha256", "source",
     "mc-version", "build", "java-major", "os", "arch", "key", "content",
-    "from", "idempotency-key", "priority"};
+    "from", "idempotency-key", "priority", "major", "vendor"};
 const std::set<std::string> kFlagOptions = {"json", "force", "autostart",
                                             "wait", "help"};
 
@@ -195,7 +195,9 @@ void print_usage() {
       << "  backup list ID\n"
       << "  job list\n"
       << "  job get ID\n"
-      << "  job cancel ID\n\n"
+      << "  job cancel ID\n"
+      << "  java list\n"
+      << "  java install --major N [--os linux] [--arch x64] [--wait]\n\n"
       << "Exit codes: 0 ok, 1 invalid argument, 2 not found, 3 conflict,\n"
       << "            4 process, 5 storage, 6 internal, 7 network\n";
 }
@@ -724,6 +726,58 @@ int cmd_backup(hmcsm_kernel* kernel, const Options& options) {
   return fail(kernel, "unknown backup action: " + action);
 }
 
+int cmd_java(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 2) {
+    return fail(kernel, "java requires list|install");
+  }
+  const std::string& action = options.positional[1];
+  if (action == "list") {
+    UniqueString text(hmcsm_java_list(kernel));
+    if (!text) return fail(kernel, "failed to list java runtimes");
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
+    const auto list = hmcsm::json::Value::parse(text.get());
+    if (list.as_array().empty()) {
+      std::cout << "no java runtimes\n";
+      return 0;
+    }
+    std::cout << std::left << std::setw(8) << "MAJOR" << std::setw(18)
+              << "VERSION" << "PATH\n";
+    for (const auto& item : list.as_array()) {
+      std::cout << std::left << std::setw(8) << item.get_int("major")
+                << std::setw(18) << item.get_string("version")
+                << item.get_string("path") << '\n';
+    }
+    return 0;
+  }
+  if (action == "install") {
+    hmcsm::json::Value spec = hmcsm::json::Value::object();
+    const auto major = options.values.find("major");
+    spec.set("major", hmcsm::json::Value(
+                          major != options.values.end()
+                              ? parse_int(major->second, "--major")
+                              : static_cast<int64_t>(21)));
+    for (const auto& [option, field] :
+         {std::pair<const char*, const char*>{"os", "os"},
+          std::pair<const char*, const char*>{"arch", "arch"},
+          std::pair<const char*, const char*>{"vendor", "vendor"},
+          std::pair<const char*, const char*>{"idempotency-key",
+                                              "idempotency_key"}}) {
+      const auto it = options.values.find(option);
+      if (it != options.values.end()) {
+        spec.set(field, hmcsm::json::Value(it->second));
+      }
+    }
+    UniqueString text(hmcsm_java_install(kernel, spec.dump().c_str()));
+    if (!text) return fail(kernel, "failed to submit java install");
+    return report_job(kernel, options, text.get(),
+                      options.flags.count("wait") != 0);
+  }
+  return fail(kernel, "unknown java action: " + action);
+}
+
 int cmd_job(hmcsm_kernel* kernel, const Options& options) {
   if (options.positional.size() < 2) {
     return fail(kernel, "job requires list|get|cancel");
@@ -869,6 +923,7 @@ int run(int argc, char** argv) {
   if (command == "config") return cmd_config(kernel, options);
   if (command == "file") return cmd_file(kernel, options);
   if (command == "backup") return cmd_backup(kernel, options);
+  if (command == "java") return cmd_java(kernel, options);
   if (command == "job") return cmd_job(kernel, options);
 
   if (command == "logs") {

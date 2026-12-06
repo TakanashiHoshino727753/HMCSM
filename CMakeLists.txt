@@ -34,6 +34,7 @@ add_library(hmcsm_core STATIC
   src/core/file_service.cpp
   src/core/settings_editor.cpp
   src/core/backup.cpp
+  src/core/java_manager.cpp
   src/core/job.cpp
   src/core/kernel.cpp
 )
@@ -69,6 +70,7 @@ add_executable(hmcsm_tests
   tests/test_source.cpp
   tests/test_file_settings.cpp
   tests/test_backup.cpp
+  tests/test_java.cpp
 )
 target_link_libraries(hmcsm_tests PRIVATE hmcsm_core hmcsm_c Threads::Threads)
 target_compile_options(hmcsm_tests PRIVATE -Wall -Wextra -Wpedantic)
