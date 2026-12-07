@@ -81,6 +81,19 @@ void apply_common_options(CURL* handle, const std::string& url,
 HttpResponse HttpClient::get(const std::string& url,
                              const std::vector<std::string>& headers,
                              int timeout_seconds) {
+  HttpResponse response = request("GET", url, {}, headers, timeout_seconds);
+  if (response.status >= 400) {
+    throw Error(kErrNetwork, "http status " + std::to_string(response.status) +
+                                 " for " + url);
+  }
+  return response;
+}
+
+HttpResponse HttpClient::request(const std::string& method,
+                                 const std::string& url,
+                                 const std::string& body,
+                                 const std::vector<std::string>& headers,
+                                 int timeout_seconds) {
   ensure_curl_initialized();
   std::unique_ptr<CURL, EasyDeleter> handle(curl_easy_init());
   if (!handle) throw Error(kErrNetwork, "failed to create curl handle");
@@ -98,6 +111,14 @@ HttpResponse HttpClient::get(const std::string& url,
   curl_easy_setopt(handle.get(), CURLOPT_WRITEFUNCTION, write_to_string);
   curl_easy_setopt(handle.get(), CURLOPT_WRITEDATA, &response.body);
   curl_easy_setopt(handle.get(), CURLOPT_FAILONERROR, 0L);
+  if (method != "GET") {
+    curl_easy_setopt(handle.get(), CURLOPT_CUSTOMREQUEST, method.c_str());
+  }
+  if (!body.empty()) {
+    curl_easy_setopt(handle.get(), CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(handle.get(), CURLOPT_POSTFIELDSIZE,
+                     static_cast<long>(body.size()));
+  }
 
   const CURLcode code = curl_easy_perform(handle.get());
   if (header_list != nullptr) curl_slist_free_all(header_list);
@@ -107,10 +128,6 @@ HttpResponse HttpClient::get(const std::string& url,
   char* effective = nullptr;
   curl_easy_getinfo(handle.get(), CURLINFO_EFFECTIVE_URL, &effective);
   if (effective != nullptr) response.effective_url = effective;
-  if (response.status >= 400) {
-    throw Error(kErrNetwork, "http status " + std::to_string(response.status) +
-                                 " for " + url);
-  }
   return response;
 }
 

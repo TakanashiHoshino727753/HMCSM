@@ -102,6 +102,8 @@
 - WebUI 静态资源托管
 - 安全头、CORS、CSRF
 
+**当前实现（M2 切片）**：`hmcsm serve` 启动常驻内核并监听 127.0.0.1，提供 HTTP/1.1 JSON API；Bearer Token 保存在 `remote.json`（0600）；支持实例、Job、Mod、性能、WatchDog、事件热回放与 WebUI 静态托管；`hmcsm api` 作为远程多进程客户端。WSS + TLS 1.3 + protobuf、配对与 mTLS 待补。
+
 ### 2.3 Auth & Session
 
 - 账号密码登录，Argon2id 哈希
@@ -478,12 +480,16 @@
 - Conflict Detector / Resolver、Lifecycle Actions
 - Fingerprint / Verifier、Modpack Export / Import
 
+**当前实现（M1.5）**：扫描实例 `mods/` 与 `plugins/`，JAR 内解析 `fabric.mod.json`、`quilt.mod.json`、`META-INF/mods.toml`、`META-INF/neoforge.mods.toml`、`plugin.yml` / `paper-plugin.yml`；支持 URL / 文件 URL 安装（Job + SHA-256 + 原子写入）、`.disabled` 启停与删除；远程搜索与依赖解析待补。
+
 **WatchDog**
 
 - Heartbeat Monitor、Console Silence Monitor
 - TPS / MSPT Threshold Monitor、Crash Loop Detector
 - Restart Policy、Safe Mode Trigger、Last-Known-Good Selector
 - Maintenance Mode、Notification Hook、Restart Executor
+
+**当前实现（M1.5）**：崩溃循环计数、窗口内自动重启上限、低 TPS 连续采样告警、控制台静默告警；配置持久化到 `watchdog.json`，默认只告警不自动重启。安全模式、Last-Known-Good 与通知渠道集成待补。
 
 **Auto Correction**
 
@@ -509,6 +515,8 @@
 - Time-Series Store、Query API
 - Alert Rule Engine、Crash Snapshot、Export
 - Self-Monitoring（控制器自身 CPU / 内存、队列延迟、DB 大小）
+
+**当前实现（M1.5）**：周期采集 `/proc` 进程 CPU / RSS / 线程 / FD / 运行时长、系统负载 / 内存 / 磁盘；从控制台解析 TPS / MSPT 与过载信息；内存环形历史（300 样本）与查询 API。时序持久化、rollup 与告警规则引擎待补。
 
 ### 5.5 File Service
 

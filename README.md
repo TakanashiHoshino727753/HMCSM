@@ -18,12 +18,12 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
 ## 目前进行程度
 
 - **架构阶段**：已定稿
-- **代码实现**：M0 骨架与 M1 单机核心纵向切片已完成
+- **代码实现**：M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）与 M2 本地远程 API 切片已完成
 - **已完成**
-  - C++20 内核：实例注册表、状态机、SQLite WAL 持久化、结构化日志、进程内事件总线
+  - C++20 内核：实例注册表、状态机、SQLite WAL 持久化、结构化日志、进程内事件总线（带事件热回放）
   - 进程监督：启动、优雅停止、强杀、退出码回收、崩溃识别、控制台输出捕获与 stdin 写入
-  - 稳定 C ABI v1：实例增删查改、启停、状态、日志、控制台发送、事件订阅与错误码
-  - CLI：实例管理、前台控制台、日志、Job、下载、配置、文件、备份命令
+  - 稳定 C ABI v1：实例增删查改、启停、重启、状态、日志、控制台发送、事件订阅与错误码
+  - CLI：实例管理、前台控制台、日志、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API
   - Job Center：工作线程池、全局 / 每实例并发限制、进度、取消、幂等键、SQLite 持久化与重启恢复
   - Download Manager：HTTP / HTTPS、重定向、重试、进度、原子写入、SHA-256 校验、共享下载缓存
   - 源适配器：PaperMC Fill v3（服务端构建选择与 SHA-256）与 Adoptium（Java 运行时解析）；`create-from-source` 可直接下载 Paper 服务端并注册实例
@@ -31,17 +31,21 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
   - Settings Editor：`server.properties` 读取 / 更新，保留注释并原子写入
   - File Service：Path Guard 约束下的目录浏览、读取、写入、删除
   - Backup Manager：本地全量快照、一致性命令（save-off / save-all / save-on）、ZIP 打包、JSON 清单与列表
+  - Mod / 插件管理：扫描 `mods/` 与 `plugins/`、读取 JAR 内 Fabric / Quilt / Forge / NeoForge / Bukkit / Paper 元数据、URL 安装、启用 / 停用（`.disabled`）、删除、SHA-256 与 JAR 结构安全校验
+  - Performance Monitor：周期采集进程 CPU / RSS / 线程 / FD / 运行时长、系统负载 / 内存 / 磁盘，解析控制台 TPS / MSPT 与过载信息，保留内存环形历史并提供查询
+  - WatchDog：崩溃循环检测、低 TPS 告警、控制台静默告警、窗口内自动重启上限与配置持久化（默认只告警、不自动重启）
+  - 远程 API（M2 切片）：本机 HTTP JSON API、Bearer Token 鉴权、事件回放、WebUI 静态托管、`serve` 常驻控制进程与 `api` 远程客户端；默认仅监听 127.0.0.1
   - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝
   - WebUI：React + TypeScript + Vite 工程骨架，可构建、可预览
-  - 测试：27 个单元 / 集成测试，包含真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复与 Java 安全解压
-- **尚未开始**
-  - 远程 API、鉴权、配对与远程事件流（M2）
+  - 测试：38 个单元 / 集成测试，覆盖真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复、Java 安全解压、Mod 解析与安装、性能采样、WatchDog 决策、远程 API 鉴权与实例流程
+- **尚未开始 / 待补**
+  - WSS + TLS 1.3 + protobuf 远程协议、二维码 / mDNS 配对、mTLS 与设备管理（M2 剩余）
   - Flutter 桌面 / Android GUI（当前环境未提供 Flutter SDK）
-  - 本地多进程控制与完整进程重连（当前仅同进程托管）
-  - Mod / 插件、世界与玩家、性能监控、WatchDog（后续 M1 / M3）
-  - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64（后续里程碑）
+  - 控制器重启后的运行进程接管与 PID 租约（当前多进程控制通过本地 `serve` 常驻进程 + HTTP API）
+  - Mod 远程搜索 / 依赖解析 / 更新检查（Modrinth / CurseForge）、世界与玩家管理
+  - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64
 
-> M1 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式：同进程托管内核并转发控制台，Ctrl-C 优雅停止。
+> M1 / M1.5 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前内核进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式；远程控制请使用 `hmcsm serve` 常驻进程配合 `hmcsm api`。远程 API 当前为 HTTP JSON 切片，请勿直接暴露到公网。
 
 已确定的关键决策：
 
@@ -85,9 +89,57 @@ ctest --test-dir build --output-on-failure
   --url https://example.com/server.jar --dest ./server.jar --sha256 <hex> --wait
 ./build/hmcsm --data-dir ~/.hmcsm job list
 
+# Mod / 插件、性能与 WatchDog
+./build/hmcsm --data-dir ~/.hmcsm mod list <instance-id>
+./build/hmcsm --data-dir ~/.hmcsm mod install <instance-id> \
+  --url https://example.com/plugin.jar --filename plugin.jar --kind plugin --wait
+./build/hmcsm --data-dir ~/.hmcsm mod disable <instance-id> plugin.jar
+./build/hmcsm --data-dir ~/.hmcsm perf show <instance-id>
+./build/hmcsm --data-dir ~/.hmcsm perf system
+./build/hmcsm --data-dir ~/.hmcsm watchdog status
+./build/hmcsm --data-dir ~/.hmcsm watchdog set \
+  --body '{"auto_restart_on_crash":true,"max_restarts":3}'
+
+# M2 切片：常驻控制进程 + 远程 API
+./build/hmcsm --data-dir ~/.hmcsm serve --listen 127.0.0.1:8765 \
+  --webui ./webui/dist
+./build/hmcsm api GET /api/v1/health \
+  --remote http://127.0.0.1:8765 --token <token>
+./build/hmcsm api GET /api/v1/instances \
+  --remote http://127.0.0.1:8765 --token <token>
+./build/hmcsm api POST /api/v1/instances/<instance-id>/start \
+  --remote http://127.0.0.1:8765 --token <token> --body '{}'
+
 # WebUI 骨架
 cd webui && npm install && npm run build
 ```
+
+### 远程 API 主要端点（M2 切片）
+
+`serve` 首次启动会在数据目录生成 `remote.json`（权限 0600）保存监听地址与随机令牌，也可用 `--token` 指定。
+除 `/api/v1/health` 与静态资源外，所有请求都需要 `Authorization: Bearer <token>` 或 `X-API-Token`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/health` | 健康检查（无需鉴权） |
+| GET/POST | `/api/v1/instances` | 实例列表 / 创建 |
+| GET/DELETE | `/api/v1/instances/{id}` | 实例详情 / 删除 |
+| POST | `/api/v1/instances/{id}/start\|stop\|restart` | 启停 / 重启（stop 支持 `{"force":true}`） |
+| POST | `/api/v1/instances/{id}/console` | 发送控制台命令 `{"line":"..."}` |
+| GET | `/api/v1/instances/{id}/logs?lines=200` | 控制台日志 |
+| GET/POST | `/api/v1/instances/{id}/properties` | `server.properties` 读取 / 更新 |
+| GET/POST | `/api/v1/instances/{id}/mods` | Mod / 插件列表 / 安装 |
+| DELETE | `/api/v1/instances/{id}/mods/{file}` | 删除 Mod / 插件 |
+| POST | `/api/v1/instances/{id}/mods/{file}/toggle` | 启用 / 停用 `{"enabled":true}` |
+| GET | `/api/v1/instances/{id}/metrics` | 最新性能指标 |
+| GET | `/api/v1/instances/{id}/metrics/history?limit=120` | 指标历史 |
+| GET | `/api/v1/system/metrics` | 系统与实例汇总指标 |
+| GET/PUT | `/api/v1/watchdog` | WatchDog 状态 / 配置更新 |
+| GET | `/api/v1/jobs`、`/api/v1/jobs/{id}` | Job 列表 / 详情 |
+| POST | `/api/v1/jobs/{id}/cancel` | 取消 Job |
+| GET | `/api/v1/events?since=<seq>&limit=100` | 事件热回放 |
+
+> 当前远程 API 为 HTTP JSON，仅用于本机或受信网络；WSS + TLS 1.3 + protobuf、配对、mTLS 仍在 M2 后续实现。
 
 ## 仓库目录
 
@@ -95,11 +147,11 @@ cd webui && npm install && npm run build
 |---|---|---|
 | `docs/architecture-tree.md` | 已完成 | 架构树、设计原则、总体架构、模块索引、实现路线 |
 | `docs/module-reference.md` | 已完成 | 逐模块详细说明（含各级节点与叶子模块）、数据模型、协议、存储、安全、部署 |
-| `include/hmcsm/hmcsm.h` | M0–M1 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份 |
+| `include/hmcsm/hmcsm.h` | M0–M2 切片 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API |
 | `include/hmcsm/version.h` | M0 已完成 | 版本宏 |
-| `src/core/` | M0–M1 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、C ABI |
-| `src/cli/` | M0–M1 | 本地 CLI，仅通过 C ABI 访问内核 |
-| `tests/` | M0–M1 | JSON、事件总线、注册表、C ABI 启停 / stdin、Job、下载、源解析、配置、文件、备份测试 |
+| `src/core/` | M0–M2 切片 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、Mod、Performance、WatchDog、Remote、C ABI |
+| `src/cli/` | M0–M2 切片 | 本地 CLI 与远程 `api` 客户端；本地能力仅通过 C ABI 访问内核 |
+| `tests/` | M0–M2 切片 | JSON、事件、注册表、C ABI、Job、下载、源解析、配置、文件、备份、Java、Mod、性能、WatchDog、远程 API 测试 |
 | `webui/` | M0 骨架 | React + TypeScript + Vite WebUI；远程 API 尚未接入 |
 | `gui/` | 规划中 | Flutter 桌面 GUI 与 Android 远控端 |
 | `protocol/` | 规划中 | protobuf schema、C ABI 头文件与代码生成 |

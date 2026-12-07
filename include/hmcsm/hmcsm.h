@@ -100,6 +100,30 @@ HMCSM_API char* hmcsm_java_install(hmcsm_kernel* kernel,
                                    const char* spec_json);
 HMCSM_API char* hmcsm_java_list(hmcsm_kernel* kernel);
 
+/* M1.5：Mod / 插件、性能监控与 WatchDog。 */
+HMCSM_API char* hmcsm_instance_mods(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_mod_install(hmcsm_kernel* kernel,
+                                          const char* id,
+                                          const char* spec_json);
+HMCSM_API char* hmcsm_instance_mod_toggle(hmcsm_kernel* kernel, const char* id,
+                                          const char* file_name, int enabled);
+HMCSM_API int hmcsm_instance_mod_delete(hmcsm_kernel* kernel, const char* id,
+                                        const char* file_name);
+HMCSM_API char* hmcsm_instance_metrics(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_metrics_history(hmcsm_kernel* kernel,
+                                               const char* id, int limit);
+HMCSM_API char* hmcsm_system_metrics(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_watchdog_get(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_watchdog_set(hmcsm_kernel* kernel,
+                                   const char* updates_json);
+HMCSM_API char* hmcsm_watchdog_status(hmcsm_kernel* kernel);
+
+/* M2 切片：本地远程 API（默认 127.0.0.1，Bearer Token）。 */
+HMCSM_API char* hmcsm_remote_start(hmcsm_kernel* kernel,
+                                   const char* spec_json);
+HMCSM_API void hmcsm_remote_stop(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_remote_status(hmcsm_kernel* kernel);
+
 /* 事件订阅：返回非 0 句柄；0 表示失败。 */
 HMCSM_API uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel,
                                          hmcsm_event_cb callback,

@@ -21,7 +21,9 @@ Management::Management(Storage& storage, Logger& logger, EventBus& bus)
 RiskLevel Management::risk_of(const std::string& action) {
   if (action == "instance.delete" || action == "instance.kill" ||
       action == "settings.write" || action == "file.write" ||
-      action == "file.delete" || action == "backup.create") {
+      action == "file.delete" || action == "backup.create" ||
+      action == "mod.install" || action == "mod.delete" ||
+      action == "mod.toggle") {
     return RiskLevel::L2;
   }
   if (action == "backup.restore" || action == "plugin.install" ||
