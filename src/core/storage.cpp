@@ -9,7 +9,7 @@
 namespace hmcsm {
 namespace {
 
-constexpr const char* kSchemaVersion = "3";
+constexpr const char* kSchemaVersion = "4";
 
 class Statement {
  public:
@@ -207,6 +207,30 @@ void Storage::migrate() {
   exec(
       "CREATE INDEX IF NOT EXISTS idx_java_major "
       "ON java_runtimes(major, created_at DESC);");
+  exec(
+      "CREATE TABLE IF NOT EXISTS pairings ("
+      "code_hash TEXT PRIMARY KEY,"
+      "device_name TEXT NOT NULL DEFAULT '',"
+      "created_at INTEGER NOT NULL,"
+      "expires_at INTEGER NOT NULL,"
+      "status TEXT NOT NULL DEFAULT 'pending',"
+      "consumed_at INTEGER NOT NULL DEFAULT 0,"
+      "device_id TEXT NOT NULL DEFAULT '');");
+  exec(
+      "CREATE INDEX IF NOT EXISTS idx_pairings_expires "
+      "ON pairings(expires_at);");
+  exec(
+      "CREATE TABLE IF NOT EXISTS devices ("
+      "device_id TEXT PRIMARY KEY,"
+      "name TEXT NOT NULL DEFAULT '',"
+      "token_hash TEXT NOT NULL,"
+      "trusted INTEGER NOT NULL DEFAULT 1,"
+      "created_at INTEGER NOT NULL,"
+      "last_seen INTEGER NOT NULL DEFAULT 0,"
+      "revoked INTEGER NOT NULL DEFAULT 0);");
+  exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_token "
+      "ON devices(token_hash);");
 
   Statement stmt(db_,
                  "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?) "
@@ -588,6 +612,161 @@ std::vector<json::Value> Storage::list_java_runtimes(int limit) {
                                  sqlite3_errmsg(db_));
   }
   return out;
+}
+
+void Storage::save_pairing(const std::string& code_hash,
+                           const std::string& device_name, int64_t created_at,
+                           int64_t expires_at) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "INSERT OR REPLACE INTO pairings(code_hash, device_name, created_at, "
+      "expires_at, status, consumed_at, device_id) "
+      "VALUES(?,?,?,?,'pending',0,'');");
+  stmt.bind_text(1, code_hash);
+  stmt.bind_text(2, device_name);
+  stmt.bind_int64(3, created_at);
+  stmt.bind_int64(4, expires_at);
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to save pairing: ") + sqlite3_errmsg(db_));
+  }
+}
+
+std::optional<json::Value> Storage::get_pairing(
+    const std::string& code_hash) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "SELECT device_name, created_at, expires_at, status, "
+                 "consumed_at, device_id FROM pairings WHERE code_hash=? "
+                 "LIMIT 1;");
+  stmt.bind_text(1, code_hash);
+  const int rc = sqlite3_step(stmt.get());
+  if (rc == SQLITE_DONE) return std::nullopt;
+  if (rc != SQLITE_ROW) {
+    throw Error(kErrStorage,
+                std::string("failed to read pairing: ") + sqlite3_errmsg(db_));
+  }
+  json::Value value = json::Value::object();
+  value.set("device_name", json::Value(column_text(stmt.get(), 0)));
+  value.set("created_at", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 1))));
+  value.set("expires_at", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 2))));
+  value.set("status", json::Value(column_text(stmt.get(), 3)));
+  value.set("consumed_at", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 4))));
+  value.set("device_id", json::Value(column_text(stmt.get(), 5)));
+  return value;
+}
+
+void Storage::consume_pairing(const std::string& code_hash,
+                              const std::string& device_id,
+                              int64_t consumed_at) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "UPDATE pairings SET status='consumed', consumed_at=?, "
+                 "device_id=? WHERE code_hash=?;");
+  stmt.bind_int64(1, consumed_at);
+  stmt.bind_text(2, device_id);
+  stmt.bind_text(3, code_hash);
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage, std::string("failed to consume pairing: ") +
+                                 sqlite3_errmsg(db_));
+  }
+}
+
+void Storage::purge_expired_pairings(int64_t now) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "DELETE FROM pairings WHERE status='pending' AND "
+                 "expires_at<?;");
+  stmt.bind_int64(1, now);
+  sqlite3_step(stmt.get());
+}
+
+void Storage::save_device(const std::string& device_id,
+                          const std::string& name,
+                          const std::string& token_hash, int64_t created_at) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(
+      db_,
+      "INSERT OR REPLACE INTO devices(device_id, name, token_hash, trusted, "
+      "created_at, last_seen, revoked) VALUES(?,?,?,1,?,0,0);");
+  stmt.bind_text(1, device_id);
+  stmt.bind_text(2, name);
+  stmt.bind_text(3, token_hash);
+  stmt.bind_int64(4, created_at);
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to save device: ") + sqlite3_errmsg(db_));
+  }
+}
+
+std::optional<json::Value> Storage::get_device_by_token_hash(
+    const std::string& token_hash) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "SELECT device_id, name, trusted, created_at, last_seen, "
+                 "revoked FROM devices WHERE token_hash=? LIMIT 1;");
+  stmt.bind_text(1, token_hash);
+  const int rc = sqlite3_step(stmt.get());
+  if (rc == SQLITE_DONE) return std::nullopt;
+  if (rc != SQLITE_ROW) {
+    throw Error(kErrStorage,
+                std::string("failed to read device: ") + sqlite3_errmsg(db_));
+  }
+  json::Value value = json::Value::object();
+  value.set("device_id", json::Value(column_text(stmt.get(), 0)));
+  value.set("name", json::Value(column_text(stmt.get(), 1)));
+  value.set("trusted", json::Value(sqlite3_column_int(stmt.get(), 2) != 0));
+  value.set("created_at", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 3))));
+  value.set("last_seen", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 4))));
+  value.set("revoked", json::Value(sqlite3_column_int(stmt.get(), 5) != 0));
+  return value;
+}
+
+std::vector<json::Value> Storage::list_devices() {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "SELECT device_id, name, trusted, created_at, last_seen, "
+                 "revoked FROM devices ORDER BY created_at ASC;");
+  std::vector<json::Value> out;
+  int rc = SQLITE_ROW;
+  while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+    json::Value value = json::Value::object();
+    value.set("device_id", json::Value(column_text(stmt.get(), 0)));
+    value.set("name", json::Value(column_text(stmt.get(), 1)));
+    value.set("trusted",
+              json::Value(sqlite3_column_int(stmt.get(), 2) != 0));
+    value.set("created_at", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 3))));
+    value.set("last_seen", json::Value(static_cast<int64_t>(sqlite3_column_int64(stmt.get(), 4))));
+    value.set("revoked", json::Value(sqlite3_column_int(stmt.get(), 5) != 0));
+    out.push_back(std::move(value));
+  }
+  if (rc != SQLITE_DONE) {
+    throw Error(kErrStorage, std::string("failed to list devices: ") +
+                                 sqlite3_errmsg(db_));
+  }
+  return out;
+}
+
+void Storage::revoke_device(const std::string& device_id, int64_t at) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_,
+                 "UPDATE devices SET revoked=1, trusted=0, last_seen=? "
+                 "WHERE device_id=?;");
+  stmt.bind_int64(1, at);
+  stmt.bind_text(2, device_id);
+  if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+    throw Error(kErrStorage,
+                std::string("failed to revoke device: ") + sqlite3_errmsg(db_));
+  }
+}
+
+void Storage::touch_device(const std::string& device_id, int64_t at) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Statement stmt(db_, "UPDATE devices SET last_seen=? WHERE device_id=?;");
+  stmt.bind_int64(1, at);
+  stmt.bind_text(2, device_id);
+  sqlite3_step(stmt.get());
 }
 
 }  // namespace hmcsm

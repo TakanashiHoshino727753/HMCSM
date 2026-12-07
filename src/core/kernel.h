@@ -18,11 +18,14 @@
 #include "core/management.h"
 #include "core/mod_manager.h"
 #include "core/performance.h"
+#include "core/pairing.h"
 #include "core/process_supervisor.h"
 #include "core/remote_server.h"
+#include "core/run_lock.h"
 #include "core/settings_editor.h"
 #include "core/source.h"
 #include "core/storage.h"
+#include "core/tls_manager.h"
 #include "core/watchdog.h"
 
 namespace hmcsm {
@@ -84,10 +87,22 @@ class Kernel {
   json::Value watchdog_set(const json::Value& updates);
   json::Value watchdog_status();
 
-  // M2 切片：远程 API。
+  // M2：远程 API（HTTPS + WSS 同端口）。
   json::Value start_remote(const json::Value& spec);
   void stop_remote();
   json::Value remote_status();
+
+  // M2：配对与设备信任列表。
+  json::Value pairing_create(const std::string& device_name, int ttl_seconds);
+  json::Value pairing_exchange(const std::string& code,
+                               const std::string& device_name);
+  std::vector<json::Value> pairing_devices();
+  void pairing_revoke(const std::string& device_id);
+  // 供远程 API 鉴权：返回 device_id（有效）或空串。
+  std::string verify_device_token(const std::string& token);
+
+  // M2：多进程控制 —— 接管上一控制器进程留下的运行中实例。
+  json::Value attach_instance(const std::string& id);
 
   void shutdown();
 
@@ -97,6 +112,8 @@ class Kernel {
   void handle_process_exit(const std::string& id, int exit_code,
                            bool stop_requested);
   bool watchdog_restart(const std::string& id);
+  void reconcile_attach();
+  std::string run_lock_path(const std::string& id) const;
 
   std::string data_dir_;
   Logger logger_;
@@ -116,6 +133,8 @@ class Kernel {
   ModManager mods_;
   PerformanceMonitor performance_;
   WatchDog watchdog_;
+  TlsManager tls_;
+  PairingManager pairing_;
   std::unique_ptr<RemoteServer> remote_;
   std::mutex lifecycle_mu_;
   std::atomic<bool> shutting_down_{false};

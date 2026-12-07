@@ -102,7 +102,7 @@
 - WebUI 静态资源托管
 - 安全头、CORS、CSRF
 
-**当前实现（M2 切片）**：`hmcsm serve` 启动常驻内核并监听 127.0.0.1，提供 HTTP/1.1 JSON API；Bearer Token 保存在 `remote.json`（0600）；支持实例、Job、Mod、性能、WatchDog、事件热回放与 WebUI 静态托管；`hmcsm api` 作为远程多进程客户端。WSS + TLS 1.3 + protobuf、配对与 mTLS 待补。
+**当前实现（M2）**：`hmcsm serve` 启动常驻内核并监听 127.0.0.1（默认），提供 HTTP/1.1 JSON API；Bearer Token 保存在 `remote.json`（0600）；支持实例、Job、Mod、性能、WatchDog、事件热回放与 WebUI 静态托管；`hmcsm api` 作为远程多进程客户端。`serve --tls` 启用 TLS：首次启动用 TlsManager 生成自签 ECDSA P-256 证书与私钥（`<data>/certs/server.crt|key`，0600，可 `--cert/--key` 导入），HTTP 与 WSS 复用同一端口；WSS 端点 `/api/v1/ws?token=<token>`（RFC 6455 握手、掩码客户端帧、服务端 `hello` + 文本帧 RPC `{id,method,path,body}`→`{id,status,body}` + 事件主动推送），鉴权接受 Bearer / `X-API-Token` 或配对设备 Token。配对（PairingManager）：一次性配对码（去歧义字符集、默认 600s、哈希存储）兑换设备 Token（仅展示一次、SHA-256 哈希存储、`last_seen` 30s 节流）、设备信任列表与吊销（`device.revoked` 事件）。多进程接管：`<data>/run/<id>.lock` 记录 PID 与 `/proc` starttime（防 PID 复用），控制器重启后 reconcile 自动接管存活实例，`instance attach` / C ABI 显式接管。protobuf、mDNS、mTLS 与限流退避仍待补。
 
 ### 2.3 Auth & Session
 

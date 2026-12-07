@@ -35,6 +35,11 @@ class ProcessSupervisor {
   pid_t start(const std::string& key, const std::vector<std::string>& argv,
               const std::string& cwd, ProcessCallbacks callbacks);
 
+  // M2：接管一个由其他控制器进程启动的运行中进程（PID 租约校验）。
+  // 接管后可 stop（SIGTERM/SIGKILL），但不支持 stdin 写入。
+  bool attach(const std::string& key, pid_t pid, int64_t start_jiffies,
+              const std::string& root_dir, ProcessCallbacks callbacks);
+
   // force=false：SIGTERM + 等待宽限期；force=true：SIGKILL。
   // 返回 true 表示进程已退出；false 表示宽限期结束仍未退出。
   bool stop(const std::string& key, bool force, int grace_ms = 10000);
@@ -43,6 +48,7 @@ class ProcessSupervisor {
   // 当前内核进程是否正在托管该 key（区别于仅从数据库读到的历史运行态）。
   bool managed(const std::string& key) const;
   std::optional<pid_t> pid(const std::string& key) const;
+  bool is_attached(const std::string& key) const;
 
   // 向实例 stdin 写入一行命令（自动补换行由调用方决定）。返回 false 表示管道不可用。
   bool send(const std::string& key, const std::string& data);
@@ -53,6 +59,9 @@ class ProcessSupervisor {
  private:
   struct Proc {
     pid_t pid = 0;
+    bool external = false;  // 非本进程 fork，通过 PID 租约接管
+    int64_t start_jiffies = 0;
+    std::string root_dir;
     std::mutex mu;
     std::condition_variable cv;
     std::atomic<bool> exited{false};
@@ -69,6 +78,8 @@ class ProcessSupervisor {
 
   void join_proc(const std::shared_ptr<Proc>& proc);
   void supervise(const std::shared_ptr<Proc>& proc, ProcessCallbacks callbacks);
+  void supervise_external(const std::shared_ptr<Proc>& proc,
+                          ProcessCallbacks callbacks);
   void read_stream(const std::shared_ptr<Proc>& proc, int fd, bool is_stderr,
                    const ProcessCallbacks& callbacks);
 

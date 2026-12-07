@@ -34,9 +34,11 @@ const std::set<std::string> kValueOptions = {
     "tags",    "command", "lines", "url", "dest", "sha256", "source",
     "mc-version", "build", "java-major", "os", "arch", "key", "content",
     "from", "idempotency-key", "priority", "major", "vendor", "filename",
-    "kind", "limit", "body", "listen", "token", "webui", "remote"};
+    "kind", "limit", "body", "listen", "token", "webui", "remote",
+    "ttl", "cert"};
 const std::set<std::string> kFlagOptions = {"json", "force", "autostart",
-                                            "wait", "help", "no-static"};
+                                            "wait", "help", "no-static",
+                                            "qr", "tls"};
 
 struct Options {
   std::string data_dir;
@@ -167,7 +169,7 @@ using UniqueString = std::unique_ptr<char, StringDeleter>;
 
 void print_usage() {
   std::cout
-      << "HMCSM 0.2.0 - Minecraft server manager (M1.5 + M2 local API slice)\n\n"
+      << "HMCSM 0.3.0 - Minecraft server manager (M2: TLS/WSS, pairing, attach)\n\n"
       << "Usage:\n"
       << "  hmcsm [global options] <command> [arguments]\n\n"
       << "Global options:\n"
@@ -184,6 +186,7 @@ void print_usage() {
       << "  instance start ID   前台启动并转发控制台，Ctrl-C 停止\n"
       << "  instance stop ID [--force]\n"
       << "  instance delete ID\n"
+      << "  instance attach ID   接管上一控制器进程留下的运行中实例\n"
       << "  instance send ID TEXT...   向实例控制台发送命令\n"
       << "  instance create-from-source --name NAME --root DIR\n"
       << "                  --source paper [--mc-version V] [--build N]\n"
@@ -212,8 +215,12 @@ void print_usage() {
       << "  perf show ID | perf history ID [--limit N] | perf system\n"
       << "  watchdog status | watchdog get\n"
       << "  watchdog set --body JSON\n\n"
+      << "  pair create [--name NAME] [--ttl SEC] [--qr]\n"
+      << "  pair exchange CODE [--name NAME]\n"
+      << "  pair devices | pair revoke DEVICE_ID\n"
+      << "  device list\n"
       << "  serve [--listen 127.0.0.1:8765] [--token TOKEN] [--webui DIR]\n"
-      << "        [--no-static]\n"
+      << "        [--no-static] [--tls] [--cert FILE --key FILE]\n"
       << "  api METHOD PATH [--body JSON] [--remote URL] [--token TOKEN]\n\n"
       << "Exit codes: 0 ok, 1 invalid argument, 2 not found, 3 conflict,\n"
       << "            4 process, 5 storage, 6 internal, 7 network\n";
@@ -1130,6 +1137,109 @@ int cmd_api(const Options& options) {
   }
 }
 
+static void print_qr(const std::string& text) {
+  const std::string cmd = "qrencode -t ANSIUTF8 '" + text + "' 2>/dev/null";
+  FILE* pipe = popen(cmd.c_str(), "r");
+  if (pipe == nullptr) return;
+  char buffer[1024];
+  while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+    std::cout << buffer;
+  }
+  pclose(pipe);
+}
+
+int cmd_pairing_devices(hmcsm_kernel* kernel, const Options& options) {
+  UniqueString text(hmcsm_pairing_devices(kernel));
+  if (!text) return fail(kernel, "failed to list paired devices");
+  if (options.json) {
+    std::cout << text.get() << '\n';
+    return 0;
+  }
+  const auto list = hmcsm::json::Value::parse(text.get());
+  if (list.as_array().empty()) {
+    std::cout << "no paired devices\n";
+    return 0;
+  }
+  std::cout << std::left << std::setw(28) << "DEVICE_ID" << std::setw(22) << "NAME"
+            << std::setw(10) << "TRUSTED" << std::setw(10) << "REVOKED"
+            << "LAST_SEEN\n";
+  for (const auto& item : list.as_array()) {
+    std::cout << std::left << std::setw(28) << item.get_string("device_id")
+              << std::setw(22) << item.get_string("name") << std::setw(10)
+              << (item.get_bool("trusted", false) ? "yes" : "no")
+              << std::setw(10)
+              << (item.get_bool("revoked", false) ? "yes" : "no")
+              << item.get_int("last_seen") << '\n';
+  }
+  return 0;
+}
+
+int cmd_pair(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 2) {
+    return fail(kernel, "pair requires create|exchange|devices|revoke");
+  }
+  const std::string& action = options.positional[1];
+  if (action == "create") {
+    int ttl = 600;
+    const auto ttl_opt = options.values.find("ttl");
+    if (ttl_opt != options.values.end()) {
+      ttl = parse_int(ttl_opt->second, "--ttl");
+    }
+    std::string name = "cli-client";
+    const auto name_opt = options.values.find("name");
+    if (name_opt != options.values.end()) name = name_opt->second;
+    UniqueString text(hmcsm_pairing_create(kernel, name.c_str(), ttl));
+    if (!text) return fail(kernel, "failed to create pairing code");
+    const auto value = hmcsm::json::Value::parse(text.get());
+    if (options.json) {
+      std::cout << value.dump() << '\n';
+      return 0;
+    }
+    std::cout << "pairing code: " << value.get_string("code") << '\n'
+              << "expires_at:   " << value.get_int("expires_at") << '\n'
+              << "pairing_url:  " << value.get_string("pairing_url") << '\n';
+    if (options.flags.count("qr")) print_qr(value.get_string("pairing_url"));
+    return 0;
+  }
+  if (action == "exchange") {
+    if (options.positional.size() < 3) {
+      return fail(kernel, "pair exchange requires CODE");
+    }
+    const std::string& code = options.positional[2];
+    std::string name = "client";
+    const auto name_opt = options.values.find("name");
+    if (name_opt != options.values.end()) name = name_opt->second;
+    UniqueString text(
+        hmcsm_pairing_exchange(kernel, code.c_str(), name.c_str()));
+    if (!text) return fail(kernel, "failed to exchange pairing code");
+    const auto value = hmcsm::json::Value::parse(text.get());
+    if (options.json) {
+      std::cout << value.dump() << '\n';
+      return 0;
+    }
+    std::cout << "device_id: " << value.get_string("device_id") << '\n'
+              << "token:     " << value.get_string("token") << '\n'
+              << "(token is shown only once — store it securely)\n";
+    return 0;
+  }
+  if (action == "devices") return cmd_pairing_devices(kernel, options);
+  if (action == "revoke") {
+    if (options.positional.size() < 3) {
+      return fail(kernel, "pair revoke requires DEVICE_ID");
+    }
+    const int code =
+        hmcsm_pairing_revoke(kernel, options.positional[2].c_str());
+    if (code != 0) return fail(kernel, "failed to revoke device", code);
+    if (options.json) {
+      std::cout << "{\"revoked\":\"" << options.positional[2] << "\"}\n";
+    } else {
+      std::cout << "revoked " << options.positional[2] << '\n';
+    }
+    return 0;
+  }
+  return fail(kernel, "unknown pair action: " + action);
+}
+
 int cmd_serve(hmcsm_kernel* kernel, const Options& options) {
   hmcsm::json::Value spec = hmcsm::json::Value::object();
   const auto listen = options.values.find("listen");
@@ -1148,6 +1258,15 @@ int cmd_serve(hmcsm_kernel* kernel, const Options& options) {
     spec.set("webui", hmcsm::json::Value(std::string(webui_env)));
   }
   spec.set("static", hmcsm::json::Value(options.flags.count("no-static") == 0));
+  if (options.flags.count("tls")) {
+    spec.set("tls", hmcsm::json::Value(true));
+    const auto cert = options.values.find("cert");
+    const auto key = options.values.find("key");
+    if (cert != options.values.end() && key != options.values.end()) {
+      spec.set("cert_path", hmcsm::json::Value(cert->second));
+      spec.set("key_path", hmcsm::json::Value(key->second));
+    }
+  }
 
   UniqueString text(hmcsm_remote_start(kernel, spec.dump().c_str()));
   if (!text) return fail(kernel, "failed to start remote API");
@@ -1157,6 +1276,7 @@ int cmd_serve(hmcsm_kernel* kernel, const Options& options) {
   } else {
     std::cout << "listen:  " << value.get_string("listen") << '\n'
               << "token:   " << value.get_string("token") << '\n';
+    if (value.get_bool("tls", false)) std::cout << "tls:     enabled\n";
     const std::string webui_dir = value.get_string("webui_dir");
     if (!webui_dir.empty()) std::cout << "webui:   " << webui_dir << '\n';
     std::cout << "press Ctrl-C to stop\n";
@@ -1240,6 +1360,13 @@ int cmd_instance_action(hmcsm_kernel* kernel, const Options& options,
     if (!options.json) std::cout << "deleted " << id << '\n';
     else std::cout << "{\"deleted\":\"" << id << "\"}\n";
     return 0;
+  } else if (action == "attach") {
+    UniqueString text(hmcsm_instance_attach(kernel, id.c_str()));
+    if (!text) return fail(kernel, "failed to attach " + id);
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
   } else {
     return fail(kernel, "unknown instance action: " + action);
   }
@@ -1307,7 +1434,8 @@ int run(int argc, char** argv) {
       }
       return 0;
     }
-    if (action == "start" || action == "stop" || action == "delete") {
+    if (action == "start" || action == "stop" || action == "delete" ||
+        action == "attach") {
       return cmd_instance_action(kernel, options, action);
     }
     return fail(kernel, "unknown instance subcommand: " + action);
@@ -1322,6 +1450,8 @@ int run(int argc, char** argv) {
   if (command == "mod") return cmd_mod(kernel, options);
   if (command == "perf") return cmd_perf(kernel, options);
   if (command == "watchdog") return cmd_watchdog(kernel, options);
+  if (command == "pair") return cmd_pair(kernel, options);
+  if (command == "device") return cmd_pairing_devices(kernel, options);
   if (command == "serve") return cmd_serve(kernel, options);
 
   if (command == "logs") {

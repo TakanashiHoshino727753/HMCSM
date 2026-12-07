@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -18,7 +19,9 @@
 #include <sstream>
 
 #include "core/common.h"
+#include "core/event_bus.h"
 #include "core/kernel.h"
+#include "core/tls_manager.h"
 #include "hmcsm/version.h"
 
 namespace hmcsm {
@@ -166,7 +169,9 @@ int http_status_for_error(int code) {
   }
 }
 
-void send_all(int fd, const std::string& data) {
+void send_all(Channel& ch, const std::string& data) { ch.write_all(data); }
+
+void send_plain(int fd, const std::string& data) {
   size_t sent = 0;
   while (sent < data.size()) {
     const ssize_t written =
@@ -179,7 +184,7 @@ void send_all(int fd, const std::string& data) {
   }
 }
 
-bool read_request(int fd, std::string* method, std::string* target,
+bool read_request(Channel& ch, std::string* method, std::string* target,
                   std::map<std::string, std::string>* headers,
                   std::string* body, int* error_status) {
   std::string data;
@@ -190,7 +195,7 @@ bool read_request(int fd, std::string* method, std::string* target,
       *error_status = 413;
       return false;
     }
-    const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+    const ssize_t received = ch.read(buffer, sizeof(buffer));
     if (received <= 0) return false;
     data.append(buffer, static_cast<size_t>(received));
     header_end = data.find("\r\n\r\n");
@@ -236,7 +241,7 @@ bool read_request(int fd, std::string* method, std::string* target,
   }
   const size_t body_start = header_end + 4;
   while (data.size() - body_start < body_length) {
-    const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+    const ssize_t received = ch.read(buffer, sizeof(buffer));
     if (received <= 0) return false;
     data.append(buffer, static_cast<size_t>(received));
   }
@@ -326,6 +331,14 @@ json::Value RemoteServer::start() {
   if (options_.listen.empty()) options_.listen = "127.0.0.1:8765";
   token_ = resolve_token();
 
+  if (options_.tls) {
+    if (options_.cert_path.empty() || options_.key_path.empty()) {
+      throw_error(kErrInvalidArgument, "tls requires cert_path and key_path");
+    }
+    ssl_ctx_ = TlsManager::make_server_ctx(
+        TlsCertPaths{options_.cert_path, options_.key_path});
+  }
+
   const auto colon = options_.listen.find_last_of(':');
   if (colon == std::string::npos) {
     throw_error(kErrInvalidArgument, "listen address must be host:port");
@@ -387,6 +400,8 @@ json::Value RemoteServer::start() {
   listen_fd_ = fd;
   bound_listen_ = (host.empty() ? std::string("127.0.0.1") : host) + ":" +
                   std::to_string(port);
+  event_sub_ = kernel_.events().subscribe(
+      [this](const Event& event) { broadcast_event(event); });
   stopping_.store(false);
   running_.store(true);
   accept_thread_ = std::thread([this] { accept_loop(); });
@@ -395,6 +410,7 @@ json::Value RemoteServer::start() {
     json::Value config = json::Value::object();
     config.set("listen", json::Value(bound_listen_));
     config.set("token", json::Value(token_));
+    config.set("tls", json::Value(options_.tls));
     config.set("updated_at", json::Value(now_ms()));
     try {
       const fs::path path = fs::path(options_.data_dir) / "remote.json";
@@ -410,6 +426,7 @@ json::Value RemoteServer::start() {
   value.set("token", json::Value(token_));
   value.set("webui_dir", json::Value(options_.webui_dir));
   value.set("static", json::Value(options_.serve_static));
+  value.set("tls", json::Value(options_.tls));
   kernel_.logger().log(LogLevel::Info, "remote", "remote API listening", [&] {
     json::Value fields = json::Value::object();
     fields.set("listen", json::Value(bound_listen_));
@@ -419,6 +436,10 @@ json::Value RemoteServer::start() {
 }
 
 void RemoteServer::stop() {
+  if (event_sub_ != 0) {
+    kernel_.events().unsubscribe(event_sub_);
+    event_sub_ = 0;
+  }
   if (!running_.exchange(false) && listen_fd_ < 0) return;
   stopping_.store(true);
   if (listen_fd_ >= 0) {
@@ -444,6 +465,8 @@ json::Value RemoteServer::status() const {
   value.set("webui_dir", json::Value(options_.webui_dir));
   value.set("static", json::Value(options_.serve_static));
   value.set("auth", json::Value("bearer-token"));
+  value.set("tls", json::Value(options_.tls));
+  value.set("wss", json::Value(true));
   return value;
 }
 
@@ -477,16 +500,30 @@ void RemoteServer::accept_loop() {
       const std::string response =
           "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
           "Connection: close\r\n\r\n";
-      send_all(fd, response);
+      send_plain(fd, response);
       close(fd);
       continue;
     }
     active_.fetch_add(1);
     track(fd);
     std::thread([this, fd] {
-      serve_connection(fd);
+      // 超时需在 TLS 握手前设置。
+      struct timeval timeout {};
+      timeout.tv_sec = 15;
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+      setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+      auto ch = make_channel(fd);
+      if (ch->tls() && !ch->tls_ok()) {
+        ch->close();
+        untrack(fd);
+        std::lock_guard<std::mutex> lock(workers_mu_);
+        active_.fetch_sub(1);
+        workers_cv_.notify_all();
+        return;
+      }
+      serve_connection(ch);
+      ch->close();
       untrack(fd);
-      close(fd);
       {
         std::lock_guard<std::mutex> lock(workers_mu_);
         active_.fetch_sub(1);
@@ -496,15 +533,14 @@ void RemoteServer::accept_loop() {
   }
 }
 
-void RemoteServer::serve_connection(int fd) {
-  struct timeval timeout {};
-  timeout.tv_sec = 15;
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+std::shared_ptr<Channel> RemoteServer::make_channel(int fd) {
+  return std::make_shared<Channel>(fd, ssl_ctx_);
+}
 
+void RemoteServer::serve_connection(std::shared_ptr<Channel> ch) {
   Request request;
   int error_status = 400;
-  if (!read_request(fd, &request.method, &request.path, &request.headers,
+  if (!read_request(*ch, &request.method, &request.path, &request.headers,
                     &request.body, &error_status)) {
     Response response;
     response.status = error_status;
@@ -516,7 +552,36 @@ void RemoteServer::serve_connection(int fd) {
                        "Content-Length: " +
                        std::to_string(response.body.size()) +
                        "\r\nConnection: close\r\n\r\n";
-    send_all(fd, head + response.body);
+    send_all(*ch, head + response.body);
+    return;
+  }
+
+  // 同端口复用：Upgrade: websocket → WSS（或 WS）。
+  if (ws_is_upgrade(request.headers)) {
+    const auto qpos = request.path.find('?');
+    const std::string path = request.path.substr(0, qpos);
+    const auto segments = split_path(path);
+    const bool is_ws = segments.size() >= 3 && segments[0] == "api" &&
+                       segments[1] == "v1" && segments[2] == "ws";
+    const bool authed = authorized(request);
+    auto key_it = request.headers.find("sec-websocket-key");
+    if (!is_ws || !authed || key_it == request.headers.end() ||
+        key_it->second.empty()) {
+      Response response;
+      response.status = is_ws ? (authed ? 400 : 401) : 404;
+      response.content_type = "application/json";
+      response.body = "{\"error\":\"websocket upgrade rejected\"}";
+      std::string head = "HTTP/1.1 " + std::to_string(response.status) + " " +
+                         status_text(response.status) +
+                         "\r\nContent-Type: application/json\r\n"
+                         "Content-Length: " +
+                         std::to_string(response.body.size()) +
+                         "\r\nConnection: close\r\n\r\n";
+      send_all(*ch, head + response.body);
+      return;
+    }
+    if (!ch->write_all(ws_handshake_response(key_it->second))) return;
+    serve_websocket(ch, request);
     return;
   }
 
@@ -545,7 +610,7 @@ void RemoteServer::serve_connection(int fd) {
     head += key + ": " + value + "\r\n";
   }
   head += "\r\n";
-  send_all(fd, head + response.body);
+  send_all(*ch, head + response.body);
   kernel_.logger().log(LogLevel::Debug, "remote", "request handled", [&] {
     json::Value fields = json::Value::object();
     fields.set("method", json::Value(request.method));
@@ -555,19 +620,28 @@ void RemoteServer::serve_connection(int fd) {
   }());
 }
 
-bool RemoteServer::authorized(const Request& request) const {
-  if (token_.empty()) return false;
+bool RemoteServer::authorized(const Request& request) {
+  std::string token;
   auto found = request.headers.find("authorization");
   if (found != request.headers.end()) {
     const std::string& value = found->second;
-    if (starts_with(value, "Bearer ") &&
-        constant_time_equal(value.substr(7), token_)) {
-      return true;
+    if (starts_with(value, "Bearer ")) token = trim_copy(value.substr(7));
+  }
+  if (token.empty()) {
+    found = request.headers.find("x-api-token");
+    if (found != request.headers.end()) token = trim_copy(found->second);
+  }
+  if (token.empty()) {
+    const auto qpos = request.path.find('?');
+    if (qpos != std::string::npos) {
+      const auto query = parse_query(request.path.substr(qpos + 1));
+      const auto it = query.find("token");
+      if (it != query.end()) token = it->second;
     }
   }
-  found = request.headers.find("x-api-token");
-  return found != request.headers.end() &&
-         constant_time_equal(found->second, token_);
+  if (token.empty()) return false;
+  if (!token_.empty() && constant_time_equal(token, token_)) return true;
+  return !kernel_.verify_device_token(token).empty();
 }
 
 RemoteServer::Response RemoteServer::dispatch(const Request& request) {
@@ -905,6 +979,146 @@ RemoteServer::Response RemoteServer::handle_static(const std::string& path) {
     response.body = "failed to read asset";
   }
   return response;
+}
+
+void RemoteServer::broadcast_event(const Event& event) {
+  json::Value wrapper = json::Value::object();
+  wrapper.set("type", json::Value("event"));
+  try {
+    wrapper.set("event", json::Value::parse(event.dump_json()));
+  } catch (...) {
+    return;
+  }
+  const std::string frame = ws_build_frame(0x1, wrapper.dump());
+  std::vector<std::shared_ptr<WsClient>> clients;
+  {
+    std::lock_guard<std::mutex> lock(ws_clients_mu_);
+    clients.reserve(ws_clients_.size());
+    for (const auto& [_, client] : ws_clients_) clients.push_back(client);
+  }
+  for (const auto& client : clients) {
+    std::lock_guard<std::mutex> lock(client->outbox_mu);
+    if (client->outbox.size() >= 256) client->outbox.pop_front();
+    client->outbox.push_back(frame);
+  }
+}
+
+void RemoteServer::serve_websocket(std::shared_ptr<Channel> ch,
+                                   const Request& request) {
+  (void)request;
+  auto client = std::make_shared<WsClient>();
+  client->channel = ch;
+  const uint64_t cid = ws_next_id_.fetch_add(1);
+  {
+    std::lock_guard<std::mutex> lock(ws_clients_mu_);
+    ws_clients_[cid] = client;
+  }
+
+  json::Value hello = json::Value::object();
+  hello.set("type", json::Value("hello"));
+  hello.set("version", json::Value(HMCSM_VERSION_STRING));
+  if (!ch->write_all(ws_build_frame(0x1, hello.dump()))) {
+    std::lock_guard<std::mutex> lock(ws_clients_mu_);
+    ws_clients_.erase(cid);
+    return;
+  }
+
+  while (!stopping_.load()) {
+    {
+      bool drain_ok = true;
+      std::lock_guard<std::mutex> lock(client->outbox_mu);
+      while (!client->outbox.empty()) {
+        if (!ch->write_all(client->outbox.front())) {
+          drain_ok = false;
+          break;
+        }
+        client->outbox.pop_front();
+      }
+      if (!drain_ok) break;
+    }
+    struct pollfd pfd {};
+    pfd.fd = ch->fd();
+    pfd.events = POLLIN;
+    const int ready = poll(&pfd, 1, 500);
+    if (ready < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ready == 0) continue;
+    WsFrame frame;
+    if (!ws_read_frame(*ch, &frame)) break;
+    if (frame.opcode == 0x8) {  // close
+      ch->write_all(ws_build_frame(0x8, std::string()));
+      break;
+    }
+    if (frame.opcode == 0x9) {  // ping → pong
+      ch->write_all(ws_build_frame(0xA, frame.payload));
+      continue;
+    }
+    if (frame.opcode == 0xA) continue;  // pong
+    if (frame.opcode != 0x1) continue;  // 仅处理文本请求帧
+
+    std::string req_id;
+    int resp_status = 200;
+    std::string resp_body = "{}";
+    try {
+      const json::Value msg = json::Value::parse(frame.payload);
+      if (msg.contains("id")) {
+        const json::Value* id = msg.find("id");
+        if (id->is_string()) req_id = id->as_string();
+        else if (id->is_number()) req_id = std::to_string(id->as_int());
+      }
+      const std::string raw_path = msg.get_string("path");
+      std::string method = msg.get_string("method");
+      if (method.empty()) method = "GET";
+      const std::string body = msg.get_string("body");
+      const auto qpos = raw_path.find('?');
+      Request req;
+      req.method = method;
+      req.path = raw_path.substr(0, qpos);
+      req.query = qpos == std::string::npos ? std::string()
+                                            : raw_path.substr(qpos + 1);
+      req.body = body;
+      Response response;
+      try {
+        response = handle_api(req, split_path(req.path));
+      } catch (const Error& e) {
+        response.status = http_status_for_error(e.code());
+        json::Value b = json::Value::object();
+        b.set("error", json::Value(e.what()));
+        b.set("code", json::Value(e.code()));
+        response.body = b.dump();
+      } catch (const json::ParseError& e) {
+        response.status = 400;
+        json::Value b = json::Value::object();
+        b.set("error", json::Value(e.what()));
+        response.body = b.dump();
+      } catch (const json::TypeError& e) {
+        response.status = 400;
+        json::Value b = json::Value::object();
+        b.set("error", json::Value(e.what()));
+        response.body = b.dump();
+      }
+      resp_status = response.status;
+      resp_body = response.body;
+    } catch (const std::exception&) {
+      resp_status = 400;
+      resp_body = "{\"error\":\"invalid websocket request\"}";
+    }
+
+    json::Value out = json::Value::object();
+    if (!req_id.empty()) out.set("id", json::Value(req_id));
+    out.set("status", json::Value(resp_status));
+    try {
+      out.set("body", json::Value::parse(resp_body));
+    } catch (...) {
+      out.set("body", json::Value(resp_body));
+    }
+    if (!ch->write_all(ws_build_frame(0x1, out.dump()))) break;
+  }
+
+  std::lock_guard<std::mutex> lock(ws_clients_mu_);
+  ws_clients_.erase(cid);
 }
 
 }  // namespace hmcsm

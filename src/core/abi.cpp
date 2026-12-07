@@ -489,6 +489,56 @@ char* hmcsm_remote_status(hmcsm_kernel* kernel) {
                        [&] { return kernel->core->remote_status().dump(); });
 }
 
+char* hmcsm_instance_attach(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->attach_instance(id).dump();
+  });
+}
+
+char* hmcsm_pairing_create(hmcsm_kernel* kernel, const char* device_name,
+                           int ttl_seconds) {
+  return string_result(kernel, [&] {
+    return kernel->core
+        ->pairing_create(device_name == nullptr ? "" : device_name,
+                         ttl_seconds)
+        .dump();
+  });
+}
+
+char* hmcsm_pairing_exchange(hmcsm_kernel* kernel, const char* code,
+                             const char* device_name) {
+  return string_result(kernel, [&] {
+    if (code == nullptr || code[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "pairing code is required");
+    }
+    return kernel->core
+        ->pairing_exchange(code, device_name == nullptr ? "" : device_name)
+        .dump();
+  });
+}
+
+char* hmcsm_pairing_devices(hmcsm_kernel* kernel) {
+  return string_result(kernel, [&] {
+    hmcsm::json::Value array = hmcsm::json::Value::array();
+    for (const auto& device : kernel->core->pairing_devices()) {
+      array.push_back(device);
+    }
+    return array.dump();
+  });
+}
+
+int hmcsm_pairing_revoke(hmcsm_kernel* kernel, const char* device_id) {
+  return status_result(kernel, [&] {
+    if (device_id == nullptr || device_id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "device_id is required");
+    }
+    kernel->core->pairing_revoke(device_id);
+  });
+}
+
 uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel, hmcsm_event_cb callback,
                                void* user_data) {
   if (kernel == nullptr || !kernel->core || callback == nullptr) return 0;

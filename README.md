@@ -18,7 +18,7 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
 ## 目前进行程度
 
 - **架构阶段**：已定稿
-- **代码实现**：M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）与 M2 本地远程 API 切片已完成
+- **代码实现**：M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）与 M2（WSS/TLS、配对与设备管理、多进程接管）已完成
 - **已完成**
   - C++20 内核：实例注册表、状态机、SQLite WAL 持久化、结构化日志、进程内事件总线（带事件热回放）
   - 进程监督：启动、优雅停止、强杀、退出码回收、崩溃识别、控制台输出捕获与 stdin 写入
@@ -34,18 +34,19 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
   - Mod / 插件管理：扫描 `mods/` 与 `plugins/`、读取 JAR 内 Fabric / Quilt / Forge / NeoForge / Bukkit / Paper 元数据、URL 安装、启用 / 停用（`.disabled`）、删除、SHA-256 与 JAR 结构安全校验
   - Performance Monitor：周期采集进程 CPU / RSS / 线程 / FD / 运行时长、系统负载 / 内存 / 磁盘，解析控制台 TPS / MSPT 与过载信息，保留内存环形历史并提供查询
   - WatchDog：崩溃循环检测、低 TPS 告警、控制台静默告警、窗口内自动重启上限与配置持久化（默认只告警、不自动重启）
-  - 远程 API（M2 切片）：本机 HTTP JSON API、Bearer Token 鉴权、事件回放、WebUI 静态托管、`serve` 常驻控制进程与 `api` 远程客户端；默认仅监听 127.0.0.1
-  - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝
+  - 远程 API（M2）：本机 HTTP JSON API 与可选 TLS（自签 ECDSA P-256 证书，`serve --tls`）、WSS 端口复用（`/api/v1/ws`，请求 / 响应 + 事件主动推送）、Bearer Token 与设备 Token 鉴权、事件回放、WebUI 静态托管、`serve` 常驻控制进程与 `api` 远程客户端；默认仅监听 127.0.0.1
+  - 配对与设备管理（M2）：一次性配对码（默认 600s，去歧义字符集）兑换设备 Token（仅展示一次、SHA-256 哈希存储）、设备信任列表与吊销；CLI `pair create/exchange/devices/revoke`，WSS 客户端可用设备 Token 连接
+  - 多进程接管（M2）：`<data>/run/<id>.lock` PID 租约（含 `/proc` starttime 防 PID 复用）、控制器重启后 `reconcile` 自动接管存活实例、`instance attach` / C ABI 显式接管上一控制器留下的运行中实例
+  - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝（`device.revoke`、`instance.attach` 为 L2）
   - WebUI：React + TypeScript + Vite 工程骨架，可构建、可预览
-  - 测试：38 个单元 / 集成测试，覆盖真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复、Java 安全解压、Mod 解析与安装、性能采样、WatchDog 决策、远程 API 鉴权与实例流程
+  - 测试：52 个单元 / 集成测试，覆盖真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复、Java 安全解压、Mod 解析与安装、性能采样、WatchDog 决策、远程 API 鉴权与实例流程、TLS 握手、WSS 升级 / 帧 / 事件推送、配对生命周期、进程接管与租约校验
 - **尚未开始 / 待补**
-  - WSS + TLS 1.3 + protobuf 远程协议、二维码 / mDNS 配对、mTLS 与设备管理（M2 剩余）
+  - protobuf 远程协议、mDNS 自动发现、mTLS（当前为自签证书 + Bearer / 设备 token，首次连接需核验证书指纹）
   - Flutter 桌面 / Android GUI（当前环境未提供 Flutter SDK）
-  - 控制器重启后的运行进程接管与 PID 租约（当前多进程控制通过本地 `serve` 常驻进程 + HTTP API）
   - Mod 远程搜索 / 依赖解析 / 更新检查（Modrinth / CurseForge）、世界与玩家管理
   - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64
 
-> M1 / M1.5 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前内核进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式；远程控制请使用 `hmcsm serve` 常驻进程配合 `hmcsm api`。远程 API 当前为 HTTP JSON 切片，请勿直接暴露到公网。
+> M1 / M1.5 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前内核进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式；远程控制请使用 `hmcsm serve` 常驻进程配合 `hmcsm api`。`serve --tls` 提供 TLS/WSS，但证书为自签，跨机首次连接请核验 `<data>/certs/server.crt` 的 SHA-256 指纹；在完成 mTLS / 证书轮换前，请勿直接暴露到公网。
 
 已确定的关键决策：
 
@@ -100,7 +101,7 @@ ctest --test-dir build --output-on-failure
 ./build/hmcsm --data-dir ~/.hmcsm watchdog set \
   --body '{"auto_restart_on_crash":true,"max_restarts":3}'
 
-# M2 切片：常驻控制进程 + 远程 API
+# M2：常驻控制进程 + 远程 API + TLS/WSS + 配对 + 多进程接管
 ./build/hmcsm --data-dir ~/.hmcsm serve --listen 127.0.0.1:8765 \
   --webui ./webui/dist
 ./build/hmcsm api GET /api/v1/health \
@@ -110,11 +111,27 @@ ctest --test-dir build --output-on-failure
 ./build/hmcsm api POST /api/v1/instances/<instance-id>/start \
   --remote http://127.0.0.1:8765 --token <token> --body '{}'
 
+# TLS + WSS：首次启动自动生成自签 ECDSA 证书（<data>/certs/，权限 0600）
+./build/hmcsm --data-dir ~/.hmcsm serve --tls --listen 0.0.0.0:8765 --token <token>
+# WSS 端点：wss://<host>:8765/api/v1/ws?token=<token>
+#   连接后服务端先发 {"type":"hello","version":...}
+#   客户端发掩码文本帧 {"id":"1","method":"GET","path":"/api/v1/health","body":""}
+#   服务端回 {"id":"1","status":200,"body":...}；事件以 {"type":"event","event":...} 推送
+
+# 配对：生成配对码 → 客户端兑换得到一次性设备 token → 用设备 token 连 WSS
+./build/hmcsm --data-dir ~/.hmcsm pair create --name phone --qr
+./build/hmcsm --data-dir ~/.hmcsm pair exchange <CODE> --name phone
+./build/hmcsm --data-dir ~/.hmcsm pair devices
+./build/hmcsm --data-dir ~/.hmcsm pair revoke <DEVICE_ID>
+
+# 多进程接管：接管上一控制器留下的运行中实例（需存在 <data>/run/<id>.lock 租约）
+./build/hmcsm --data-dir ~/.hmcsm instance attach <instance-id>
+
 # WebUI 骨架
 cd webui && npm install && npm run build
 ```
 
-### 远程 API 主要端点（M2 切片）
+### 远程 API 主要端点（M2）
 
 `serve` 首次启动会在数据目录生成 `remote.json`（权限 0600）保存监听地址与随机令牌，也可用 `--token` 指定。
 除 `/api/v1/health` 与静态资源外，所有请求都需要 `Authorization: Bearer <token>` 或 `X-API-Token`。
@@ -138,8 +155,9 @@ cd webui && npm install && npm run build
 | GET | `/api/v1/jobs`、`/api/v1/jobs/{id}` | Job 列表 / 详情 |
 | POST | `/api/v1/jobs/{id}/cancel` | 取消 Job |
 | GET | `/api/v1/events?since=<seq>&limit=100` | 事件热回放 |
+| GET | `/api/v1/ws?token=<token>` | WSS 升级：文本帧 RPC（`{id,method,path,body}` → `{id,status,body}`）+ 事件主动推送；支持 Bearer / 设备 Token |
 
-> 当前远程 API 为 HTTP JSON，仅用于本机或受信网络；WSS + TLS 1.3 + protobuf、配对、mTLS 仍在 M2 后续实现。
+> HTTP JSON 与 WSS 共享同一端口；`serve --tls` 可开启 TLS（自签证书，首次连接请核验指纹）。鉴权除 Bearer / `X-API-Token` 外，WSS 也接受配对得到的设备 Token。protobuf、mDNS 与 mTLS 仍在后续实现。
 
 ## 仓库目录
 
@@ -147,11 +165,11 @@ cd webui && npm install && npm run build
 |---|---|---|
 | `docs/architecture-tree.md` | 已完成 | 架构树、设计原则、总体架构、模块索引、实现路线 |
 | `docs/module-reference.md` | 已完成 | 逐模块详细说明（含各级节点与叶子模块）、数据模型、协议、存储、安全、部署 |
-| `include/hmcsm/hmcsm.h` | M0–M2 切片 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API |
-| `include/hmcsm/version.h` | M0 已完成 | 版本宏 |
-| `src/core/` | M0–M2 切片 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、Mod、Performance、WatchDog、Remote、C ABI |
-| `src/cli/` | M0–M2 切片 | 本地 CLI 与远程 `api` 客户端；本地能力仅通过 C ABI 访问内核 |
-| `tests/` | M0–M2 切片 | JSON、事件、注册表、C ABI、Job、下载、源解析、配置、文件、备份、Java、Mod、性能、WatchDog、远程 API 测试 |
+| `include/hmcsm/hmcsm.h` | M0–M2 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API、配对、多进程接管 |
+| `include/hmcsm/version.h` | M2 | 版本宏（当前 0.3.0） |
+| `src/core/` | M0–M2 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、Mod、Performance、WatchDog、Remote、TLS Manager、WS Transport、Pairing、Run Lock、C ABI |
+| `src/cli/` | M0–M2 | 本地 CLI 与远程 `api` 客户端；`serve --tls`、`pair`、`instance attach`；本地能力仅通过 C ABI 访问内核 |
+| `tests/` | M0–M2 | JSON、事件、注册表、C ABI、Job、下载、源解析、配置、文件、备份、Java、Mod、性能、WatchDog、远程 API、TLS、WSS、配对、进程接管测试（52 个） |
 | `webui/` | M0 骨架 | React + TypeScript + Vite WebUI；远程 API 尚未接入 |
 | `gui/` | 规划中 | Flutter 桌面 GUI 与 Android 远控端 |
 | `protocol/` | 规划中 | protobuf schema、C ABI 头文件与代码生成 |

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <unistd.h>
 
 #include "core/common.h"
 #include "hmcsm/version.h"
@@ -31,10 +32,13 @@ Kernel::Kernel(std::string data_dir)
       performance_(data_dir_, registry_, logger_, bus_, 2000, false),
       watchdog_(data_dir_, registry_, performance_, logger_, bus_,
                 [this](const std::string& id) { return watchdog_restart(id); },
-                5000, false) {
+                5000, false),
+      tls_(data_dir_),
+      pairing_(storage_, logger_, bus_) {
   // 默认 stderr 只输出 warn/error；文件日志仍保留 info。CLI / GUI 可再调整阈值。
   logger_.set_stderr_level(LogLevel::Warn);
   registry_.reconcile_after_restart();
+  reconcile_attach();
   logger_.log(LogLevel::Info, "kernel", "kernel initialized",
               [&] {
                 json::Value fields = json::Value::object();
@@ -95,6 +99,10 @@ void Kernel::delete_instance(const std::string& id) {
   management_.authorize("instance.delete", id, instance.name);
   watchdog_.forget(id);
   registry_.remove(id);
+  {
+    std::error_code dec;
+    std::filesystem::remove(std::filesystem::path(run_lock_path(id)), dec);
+  }
   publish("instance.deleted", id, json::Value::object());
 }
 
@@ -149,6 +157,15 @@ void Kernel::start_instance(const std::string& id) {
     value.pid = pid;
     value.last_started_at = now_ms();
   });
+  // 写 PID 租约，供控制器重启后安全接管同一进程。
+  {
+    RunLockInfo info;
+    info.pid = pid;
+    info.start_jiffies = pid_start_jiffies(pid).value_or(0);
+    info.kernel_pid = ::getpid();
+    info.instance_id = id;
+    write_run_lock(run_lock_path(id), info);
+  }
   const auto current = registry_.get(id);
   if (current.has_value() && current->status == "starting") {
     registry_.set_status(id, "running");
@@ -171,8 +188,9 @@ void Kernel::stop_instance(const std::string& id, bool force) {
   }
   if (!supervisor_.managed(id)) {
     throw_error(kErrConflict,
-                "instance is not managed by this kernel process; local "
-                "multi-process control requires the Control layer (M2)");
+                "instance is not managed by this kernel process; run "
+                "'instance attach' to take over a process left running by a "
+                "previous controller");
   }
   watchdog_.on_manual_stop(id);
   registry_.set_status(id, "stopping");
@@ -231,6 +249,11 @@ void Kernel::send_console(const std::string& id, const std::string& line) {
   if (!supervisor_.managed(id)) {
     throw_error(kErrConflict,
                 "instance is not managed by this kernel process");
+  }
+  if (supervisor_.is_attached(id)) {
+    throw_error(kErrConflict,
+                "instance is attached from a previous controller; restart it "
+                "to regain console control");
   }
   const std::string command = line + "\n";
   std::string detail = line;
@@ -570,6 +593,19 @@ json::Value Kernel::start_remote(const json::Value& spec) {
   options.webui_dir =
       spec.get_string("webui_dir", spec.get_string("webui"));
   options.serve_static = spec.get_bool("static", true);
+  options.tls = spec.get_bool("tls", false);
+  if (options.tls) {
+    std::string cert = spec.get_string("cert_path", spec.get_string("cert"));
+    std::string key = spec.get_string("key_path", spec.get_string("key"));
+    if (cert.empty() || key.empty()) {
+      const auto paths =
+          tls_.ensure(spec.get_string("common_name", "hmcsm"));
+      cert = paths.cert;
+      key = paths.key;
+    }
+    options.cert_path = cert;
+    options.key_path = key;
+  }
   if (remote_ != nullptr && !remote_->running()) remote_.reset();
   if (remote_ == nullptr) {
     remote_ = std::make_unique<RemoteServer>(*this, options);
@@ -591,6 +627,138 @@ json::Value Kernel::remote_status() {
     return value;
   }
   return remote_->status();
+}
+
+std::string Kernel::run_lock_path(const std::string& id) const {
+  return (std::filesystem::path(data_dir_) / "run" / (id + ".lock")).string();
+}
+
+void Kernel::reconcile_attach() {
+  for (const auto& instance : registry_.list()) {
+    if (instance.pid <= 0) continue;
+    const std::string& status = instance.status;
+    if (status != "running" && status != "starting" && status != "stopping") {
+      continue;
+    }
+    if (supervisor_.managed(instance.id)) continue;
+    const auto info = read_run_lock(run_lock_path(instance.id));
+    if (!info.has_value()) continue;  // 无租约：保留 registry 现状（M0 兼容）
+    // 旧控制器仍在运行：不重复接管，避免双控。
+    if (info->kernel_pid != 0 && info->kernel_pid != ::getpid() &&
+        pid_alive(info->kernel_pid)) {
+      continue;
+    }
+    if (!validate_run_lock(*info)) {
+      // 进程已退出或 PID 被复用：诚实标记 crashed。
+      try {
+        registry_.update_runtime(instance.id, [&](Instance& value) {
+          value.pid = 0;
+          value.crash_count += 1;
+        });
+        registry_.set_status(instance.id, "crashed");
+      } catch (...) {
+      }
+      continue;
+    }
+    ProcessCallbacks callbacks;
+    callbacks.on_exit = [this, id = instance.id](int code, bool stop_req) {
+      handle_process_exit(id, code, stop_req);
+    };
+    try {
+      supervisor_.attach(instance.id, info->pid, info->start_jiffies,
+                         instance.root_dir, std::move(callbacks));
+      const auto current = registry_.get(instance.id);
+      if (current.has_value() && current->status != "running") {
+        registry_.set_status(instance.id, "running");
+      }
+      watchdog_.on_start(instance.id);
+      performance_.sample_now();
+      json::Value payload = json::Value::object();
+      payload.set("pid", json::Value(static_cast<int64_t>(info->pid)));
+      payload.set("attached", json::Value(true));
+      publish("instance.attached", instance.id, std::move(payload));
+    } catch (const std::exception& e) {
+      try {
+        registry_.set_status(instance.id, "crashed");
+        registry_.update_runtime(instance.id,
+                                 [&](Instance& value) { value.pid = 0; });
+      } catch (...) {
+      }
+      logger_.log(LogLevel::Warn, "kernel", "failed to attach instance", [&] {
+        json::Value fields = json::Value::object();
+        fields.set("instance_id", json::Value(instance.id));
+        fields.set("error", json::Value(e.what()));
+        return fields;
+      }());
+    }
+  }
+}
+
+json::Value Kernel::attach_instance(const std::string& id) {
+  std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
+  const Instance instance = registry_.require(id);
+  management_.authorize("instance.attach", id, instance.name);
+  if (supervisor_.managed(id)) {
+    throw_error(kErrConflict, "instance is already managed by this kernel");
+  }
+  const auto info = read_run_lock(run_lock_path(id));
+  if (!info.has_value()) {
+    throw_error(kErrNotFound,
+                "no run lock for instance; cannot attach (start it from a "
+                "controller that writes run locks)");
+  }
+  if (!validate_run_lock(*info)) {
+    throw_error(kErrConflict,
+                "run lock is invalid: process exited or pid was reused");
+  }
+  ProcessCallbacks callbacks;
+  callbacks.on_exit = [this, id](int code, bool stop_req) {
+    handle_process_exit(id, code, stop_req);
+  };
+  supervisor_.attach(id, info->pid, info->start_jiffies, instance.root_dir,
+                     std::move(callbacks));
+  // 状态机不允许 stopped/crashed/created 直接进入 running；接管的进程已在外部
+  // 运行，先过渡到 starting 再标记 running（starting/stopping 可直接到 running）。
+  if (instance.status != "running") {
+    if (instance.status == "stopped" || instance.status == "crashed" ||
+        instance.status == "created") {
+      registry_.set_status(id, "starting");
+    }
+    registry_.set_status(id, "running");
+  }
+  watchdog_.on_start(id);
+  performance_.sample_now();
+  json::Value payload = json::Value::object();
+  payload.set("pid", json::Value(static_cast<int64_t>(info->pid)));
+  payload.set("attached", json::Value(true));
+  publish("instance.attached", id, std::move(payload));
+  storage_.audit("local", "instance.attach", id, "ok",
+                 "pid=" + std::to_string(info->pid));
+  return registry_.require(id).to_json();
+}
+
+json::Value Kernel::pairing_create(const std::string& device_name,
+                                   int ttl_seconds) {
+  return pairing_.create_code(device_name, ttl_seconds);
+}
+
+json::Value Kernel::pairing_exchange(const std::string& code,
+                                     const std::string& device_name) {
+  return pairing_.exchange(code, device_name);
+}
+
+std::vector<json::Value> Kernel::pairing_devices() {
+  return pairing_.list_devices();
+}
+
+void Kernel::pairing_revoke(const std::string& device_id) {
+  management_.authorize("device.revoke", device_id);
+  pairing_.revoke(device_id);
+  storage_.audit("local", "device.revoke", device_id, "ok", "");
+}
+
+std::string Kernel::verify_device_token(const std::string& token) {
+  return pairing_.verify_token(token);
 }
 
 bool Kernel::watchdog_restart(const std::string& id) {
@@ -650,6 +818,8 @@ void Kernel::handle_process_exit(const std::string& id, int exit_code,
                 }());
   }
   watchdog_.on_exit(id, exit_code, normal_exit);
+  std::error_code ec;
+  std::filesystem::remove(std::filesystem::path(run_lock_path(id)), ec);
 }
 
 void Kernel::shutdown() {
