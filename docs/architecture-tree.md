@@ -1,6 +1,6 @@
 # HMCSM（MSM-Rebuild）架构树
 
-> 状态：架构定稿；M0 骨架与 M1 单机核心纵向切片已实现（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / 测试）。  
+> 状态：架构定稿；M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）与 M2（WSS/TLS、配对与设备管理、多进程接管）已实现（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / Mod / 性能 / WatchDog / 远程 API / TLS / WSS / 配对 / 接管 / 测试）。
 > 本文档只保留架构树、设计原则与总体架构；逐模块详细解释见 [module-reference.md](module-reference.md)。
 
 ---
@@ -179,9 +179,14 @@ HMCSM
   - 待补：Flutter 骨架（当前构建环境未提供 Flutter SDK）
 - **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
   - 已完成：Job Center、Download Manager、PaperMC Fill v3 / Adoptium 源适配器、从源创建实例、Java 运行时安装与自动选择、控制台 stdin、`server.properties` 编辑、Path Guard 文件服务、本地全量备份与清单、L0-L2 自动审计 / L3-L4 阻断
-  - 待补：Mod / 插件、世界 / 玩家、性能监控、审批 UI、增量备份、Range 续传
+  - 已完成（M1.5）：Mod / 插件发现与元数据解析、URL 安装、启停 / 删除；性能采集与 TPS / MSPT 解析；WatchDog 崩溃循环、低 TPS、控制台静默与可选自动重启
+  - 待补：世界 / 玩家、审批 UI、增量备份、Range 续传
 - **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
+  - 已完成：本地 HTTP JSON 远程 API、Bearer Token、事件热回放、WebUI 静态托管、`serve` 常驻控制进程与 `api` 多进程控制客户端；TLS（自签 ECDSA 证书，`serve --tls`）、WSS 端口复用（`/api/v1/ws` 请求 / 响应 + 事件推送）、设备 Token 鉴权；配对（一次性配对码 → 设备 Token，信任列表与吊销）；多进程接管（`<data>/run/<id>.lock` PID 租约含 starttime 防复用、重启 reconcile 自动接管、`instance attach` 显式接管）
+  - 待补：protobuf 远程协议、mDNS 自动发现、mTLS（当前自签证书 + Bearer / 设备 token）、Android 远控端
 - **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters
+  - 已完成（M1.5）：WatchDog 基础告警与自动重启策略
+  - 待补：Mod 依赖解析 / 更新、Auto Correction 规则与修复、AI、插件 SDK、代理群组
 
 模块全部保留，只排实现顺序。
 

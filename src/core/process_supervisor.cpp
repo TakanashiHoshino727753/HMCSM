@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "core/common.h"
+#include "core/run_lock.h"
 
 namespace hmcsm {
 namespace {
@@ -195,6 +196,98 @@ pid_t ProcessSupervisor::start(const std::string& key,
   return pid;
 }
 
+bool ProcessSupervisor::attach(const std::string& key, pid_t pid,
+                               int64_t start_jiffies,
+                               const std::string& root_dir,
+                               ProcessCallbacks callbacks) {
+  if (shutting_down_.load()) {
+    throw_error(kErrProcess, "process supervisor is shutting down");
+  }
+  if (pid <= 0) {
+    throw_error(kErrInvalidArgument, "invalid pid for attach");
+  }
+  if (!pid_alive(pid)) {
+    throw_error(kErrNotFound, "process is not alive: " + std::to_string(pid));
+  }
+  const auto current = pid_start_jiffies(pid);
+  if (!current.has_value() || *current != start_jiffies) {
+    throw_error(kErrConflict, "pid lease mismatch (pid reused): " +
+                                  std::to_string(pid));
+  }
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = procs_.find(key);
+    if (it != procs_.end() && !it->second->exited.load()) {
+      throw_error(kErrConflict, "process already running for: " + key);
+    }
+  }
+  auto proc = std::make_shared<Proc>();
+  proc->pid = pid;
+  proc->external = true;
+  proc->start_jiffies = start_jiffies;
+  proc->root_dir = root_dir;
+  proc->stdin_fd = -1;
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    procs_[key] = proc;
+  }
+  try {
+    proc->monitor = std::thread([this, proc, callbacks] {
+      supervise_external(proc, callbacks);
+    });
+  } catch (const std::exception& e) {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      procs_.erase(key);
+    }
+    throw_error(kErrProcess,
+                std::string("failed to start attach monitor: ") + e.what());
+  }
+  logger_.log(LogLevel::Info, "supervisor", "process attached", [&] {
+    json::Value fields = json::Value::object();
+    fields.set("key", json::Value(key));
+    fields.set("pid", json::Value(static_cast<int64_t>(pid)));
+    return fields;
+  }());
+  return true;
+}
+
+void ProcessSupervisor::supervise_external(
+    const std::shared_ptr<Proc>& proc, ProcessCallbacks callbacks) {
+  while (!proc->done.load() && !shutting_down_.load()) {
+    if (!pid_alive(proc->pid)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  }
+  bool stop_requested = false;
+  {
+    std::lock_guard<std::mutex> lock(proc->mu);
+    proc->exit_code = -1;
+    proc->exited = true;
+    stop_requested = proc->stop_requested;
+  }
+  proc->done.store(true);
+  proc->cv.notify_all();
+  logger_.log(LogLevel::Info, "supervisor", "attached process exited", [&] {
+    json::Value fields = json::Value::object();
+    fields.set("pid", json::Value(static_cast<int64_t>(proc->pid)));
+    fields.set("stop_requested", json::Value(stop_requested));
+    return fields;
+  }());
+  if (callbacks.on_exit) {
+    try {
+      callbacks.on_exit(-1, stop_requested);
+    } catch (...) {
+    }
+  }
+}
+
+bool ProcessSupervisor::is_attached(const std::string& key) const {
+  std::lock_guard<std::mutex> lock(mu_);
+  const auto it = procs_.find(key);
+  if (it == procs_.end()) return false;
+  return it->second->external && !it->second->exited.load();
+}
+
 void ProcessSupervisor::read_stream(const std::shared_ptr<Proc>& proc, int fd,
                                     bool is_stderr,
                                     const ProcessCallbacks& callbacks) {
@@ -330,7 +423,10 @@ bool ProcessSupervisor::stop(const std::string& key, bool force,
   }
 
   const int sig = force ? SIGKILL : SIGTERM;
-  if (kill(-proc->pid, sig) != 0 && errno == ESRCH) {
+  if (proc->external) {
+    // 外部进程不属于我们的进程组，直接对 pid 发信号。
+    kill(proc->pid, sig);
+  } else if (kill(-proc->pid, sig) != 0 && errno == ESRCH) {
     kill(proc->pid, sig);
   }
 
@@ -386,6 +482,10 @@ bool ProcessSupervisor::send(const std::string& key, const std::string& data) {
     const auto it = procs_.find(key);
     if (it == procs_.end()) return false;
     proc = it->second;
+  }
+  if (proc->external) {
+    // 接管的外部进程没有可写的 stdin 管道；需重启以恢复完整控制。
+    return false;
   }
   std::lock_guard<std::mutex> lock(proc->stdin_mu);
   if (proc->stdin_fd < 0 || proc->exited.load()) return false;

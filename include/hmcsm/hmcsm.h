@@ -100,6 +100,44 @@ HMCSM_API char* hmcsm_java_install(hmcsm_kernel* kernel,
                                    const char* spec_json);
 HMCSM_API char* hmcsm_java_list(hmcsm_kernel* kernel);
 
+/* M1.5：Mod / 插件、性能监控与 WatchDog。 */
+HMCSM_API char* hmcsm_instance_mods(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_mod_install(hmcsm_kernel* kernel,
+                                          const char* id,
+                                          const char* spec_json);
+HMCSM_API char* hmcsm_instance_mod_toggle(hmcsm_kernel* kernel, const char* id,
+                                          const char* file_name, int enabled);
+HMCSM_API int hmcsm_instance_mod_delete(hmcsm_kernel* kernel, const char* id,
+                                        const char* file_name);
+HMCSM_API char* hmcsm_instance_metrics(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_metrics_history(hmcsm_kernel* kernel,
+                                               const char* id, int limit);
+HMCSM_API char* hmcsm_system_metrics(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_watchdog_get(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_watchdog_set(hmcsm_kernel* kernel,
+                                   const char* updates_json);
+HMCSM_API char* hmcsm_watchdog_status(hmcsm_kernel* kernel);
+
+/* M2 切片：本地远程 API（默认 127.0.0.1，Bearer Token，支持 TLS/WSS）。 */
+HMCSM_API char* hmcsm_remote_start(hmcsm_kernel* kernel,
+                                   const char* spec_json);
+HMCSM_API void hmcsm_remote_stop(hmcsm_kernel* kernel);
+HMCSM_API char* hmcsm_remote_status(hmcsm_kernel* kernel);
+
+/* M2：多进程控制 —— 接管上一控制器进程留下的运行中实例。 */
+HMCSM_API char* hmcsm_instance_attach(hmcsm_kernel* kernel, const char* id);
+
+/* M2：配对与设备信任列表。pairing_create 返回含 code 的 JSON；
+   pairing_exchange 用码换取长期设备令牌（明文仅返回一次）。 */
+HMCSM_API char* hmcsm_pairing_create(hmcsm_kernel* kernel,
+                                     const char* device_name, int ttl_seconds);
+HMCSM_API char* hmcsm_pairing_exchange(hmcsm_kernel* kernel,
+                                       const char* code,
+                                       const char* device_name);
+HMCSM_API char* hmcsm_pairing_devices(hmcsm_kernel* kernel);
+HMCSM_API int hmcsm_pairing_revoke(hmcsm_kernel* kernel,
+                                   const char* device_id);
+
 /* 事件订阅：返回非 0 句柄；0 表示失败。 */
 HMCSM_API uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel,
                                          hmcsm_event_cb callback,

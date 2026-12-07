@@ -57,6 +57,23 @@ class Storage {
                          int64_t created_at, const json::Value& data);
   std::vector<json::Value> list_java_runtimes(int limit = 100);
 
+  // M2：配对码与设备信任列表。配对码与设备令牌均以哈希存储。
+  void save_pairing(const std::string& code_hash,
+                    const std::string& device_name, int64_t created_at,
+                    int64_t expires_at);
+  std::optional<json::Value> get_pairing(const std::string& code_hash);
+  void consume_pairing(const std::string& code_hash,
+                       const std::string& device_id, int64_t consumed_at);
+  void purge_expired_pairings(int64_t now);
+
+  void save_device(const std::string& device_id, const std::string& name,
+                   const std::string& token_hash, int64_t created_at);
+  std::optional<json::Value> get_device_by_token_hash(
+      const std::string& token_hash);
+  std::vector<json::Value> list_devices();
+  void revoke_device(const std::string& device_id, int64_t at);
+  void touch_device(const std::string& device_id, int64_t at);
+
  private:
   void exec(const std::string& sql);
   void get_instance_locked(const std::string& id, bool include_deleted,

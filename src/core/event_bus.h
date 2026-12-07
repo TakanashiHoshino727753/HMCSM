@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "core/json.h"
 
@@ -42,14 +43,18 @@ class EventBus {
   void publish(Event event);
   void shutdown();
 
+  // 从热环形缓冲回放序号大于 since_seq 的事件，最多 limit 条。
+  std::vector<Event> recent(uint64_t since_seq, size_t limit) const;
+
   uint64_t dropped_count() const { return dropped_.load(); }
 
  private:
   void dispatch_loop();
 
-  std::mutex mu_;
+  mutable std::mutex mu_;
   std::condition_variable cv_;
   std::deque<Event> queue_;
+  std::deque<Event> history_;
   std::unordered_map<uint64_t, Handler> handlers_;
   bool stopping_ = false;
   std::thread worker_;

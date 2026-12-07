@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hmcsm VERSION 0.1.0 LANGUAGES CXX)
+project(hmcsm VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -36,6 +36,14 @@ add_library(hmcsm_core STATIC
   src/core/backup.cpp
   src/core/java_manager.cpp
   src/core/job.cpp
+  src/core/mod_manager.cpp
+  src/core/performance.cpp
+  src/core/watchdog.cpp
+  src/core/tls_manager.cpp
+  src/core/ws_transport.cpp
+  src/core/run_lock.cpp
+  src/core/pairing.cpp
+  src/core/remote_server.cpp
   src/core/kernel.cpp
 )
 target_include_directories(hmcsm_core PUBLIC
@@ -43,7 +51,8 @@ target_include_directories(hmcsm_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(hmcsm_core PUBLIC
-  SQLite::SQLite3 Threads::Threads CURL::libcurl OpenSSL::Crypto ZLIB::ZLIB)
+  SQLite::SQLite3 Threads::Threads CURL::libcurl OpenSSL::SSL OpenSSL::Crypto
+  ZLIB::ZLIB)
 target_compile_options(hmcsm_core PRIVATE -Wall -Wextra -Wpedantic)
 
 # C ABI 动态库（GUI / CLI / 其他语言入口）
@@ -71,6 +80,14 @@ add_executable(hmcsm_tests
   tests/test_file_settings.cpp
   tests/test_backup.cpp
   tests/test_java.cpp
+  tests/test_mod_manager.cpp
+  tests/test_performance.cpp
+  tests/test_watchdog.cpp
+  tests/test_remote.cpp
+  tests/test_tls.cpp
+  tests/test_ws.cpp
+  tests/test_pairing.cpp
+  tests/test_attach.cpp
 )
 target_link_libraries(hmcsm_tests PRIVATE hmcsm_core hmcsm_c Threads::Threads)
 target_compile_options(hmcsm_tests PRIVATE -Wall -Wextra -Wpedantic)

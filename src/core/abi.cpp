@@ -378,6 +378,167 @@ char* hmcsm_java_list(hmcsm_kernel* kernel) {
                        [&] { return kernel->core->java_list().dump(); });
 }
 
+char* hmcsm_instance_mods(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->mod_list(id).dump();
+  });
+}
+
+char* hmcsm_instance_mod_install(hmcsm_kernel* kernel, const char* id,
+                                 const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and install spec are required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->mod_install(id, spec).dump();
+  });
+}
+
+char* hmcsm_instance_mod_toggle(hmcsm_kernel* kernel, const char* id,
+                                const char* file_name, int enabled) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || file_name == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and file name are required");
+    }
+    return kernel->core->mod_toggle(id, file_name, enabled != 0).dump();
+  });
+}
+
+int hmcsm_instance_mod_delete(hmcsm_kernel* kernel, const char* id,
+                              const char* file_name) {
+  return status_result(kernel, [&] {
+    if (id == nullptr || file_name == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and file name are required");
+    }
+    kernel->core->mod_delete(id, file_name);
+  });
+}
+
+char* hmcsm_instance_metrics(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->instance_metrics(id).dump();
+  });
+}
+
+char* hmcsm_instance_metrics_history(hmcsm_kernel* kernel, const char* id,
+                                     int limit) {
+  return string_result(kernel, [&] {
+    if (id == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    const size_t count = limit > 0 ? static_cast<size_t>(limit) : 120;
+    return kernel->core->instance_metrics_history(id, count).dump();
+  });
+}
+
+char* hmcsm_system_metrics(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return kernel->core->system_metrics().dump(); });
+}
+
+char* hmcsm_watchdog_get(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return kernel->core->watchdog_get().dump(); });
+}
+
+char* hmcsm_watchdog_set(hmcsm_kernel* kernel, const char* updates_json) {
+  return string_result(kernel, [&] {
+    if (updates_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "watchdog updates are required");
+    }
+    const hmcsm::json::Value updates =
+        hmcsm::json::Value::parse(updates_json);
+    return kernel->core->watchdog_set(updates).dump();
+  });
+}
+
+char* hmcsm_watchdog_status(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return kernel->core->watchdog_status().dump(); });
+}
+
+char* hmcsm_remote_start(hmcsm_kernel* kernel, const char* spec_json) {
+  return string_result(kernel, [&] {
+    if (spec_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "remote spec is required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(spec_json);
+    return kernel->core->start_remote(spec).dump();
+  });
+}
+
+void hmcsm_remote_stop(hmcsm_kernel* kernel) {
+  if (kernel == nullptr || !kernel->core) return;
+  kernel->core->stop_remote();
+}
+
+char* hmcsm_remote_status(hmcsm_kernel* kernel) {
+  return string_result(kernel,
+                       [&] { return kernel->core->remote_status().dump(); });
+}
+
+char* hmcsm_instance_attach(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->attach_instance(id).dump();
+  });
+}
+
+char* hmcsm_pairing_create(hmcsm_kernel* kernel, const char* device_name,
+                           int ttl_seconds) {
+  return string_result(kernel, [&] {
+    return kernel->core
+        ->pairing_create(device_name == nullptr ? "" : device_name,
+                         ttl_seconds)
+        .dump();
+  });
+}
+
+char* hmcsm_pairing_exchange(hmcsm_kernel* kernel, const char* code,
+                             const char* device_name) {
+  return string_result(kernel, [&] {
+    if (code == nullptr || code[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "pairing code is required");
+    }
+    return kernel->core
+        ->pairing_exchange(code, device_name == nullptr ? "" : device_name)
+        .dump();
+  });
+}
+
+char* hmcsm_pairing_devices(hmcsm_kernel* kernel) {
+  return string_result(kernel, [&] {
+    hmcsm::json::Value array = hmcsm::json::Value::array();
+    for (const auto& device : kernel->core->pairing_devices()) {
+      array.push_back(device);
+    }
+    return array.dump();
+  });
+}
+
+int hmcsm_pairing_revoke(hmcsm_kernel* kernel, const char* device_id) {
+  return status_result(kernel, [&] {
+    if (device_id == nullptr || device_id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "device_id is required");
+    }
+    kernel->core->pairing_revoke(device_id);
+  });
+}
+
 uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel, hmcsm_event_cb callback,
                                void* user_data) {
   if (kernel == nullptr || !kernel->core || callback == nullptr) return 0;

@@ -8,6 +8,7 @@
 namespace hmcsm {
 namespace {
 constexpr size_t kMaxQueue = 8192;
+constexpr size_t kMaxHistory = 512;
 }
 
 EventBus::EventBus() { worker_ = std::thread([this] { dispatch_loop(); }); }
@@ -32,6 +33,8 @@ void EventBus::publish(Event event) {
     if (stopping_) return;
     if (event.seq == 0) event.seq = next_seq_.fetch_add(1);
     if (event.ts_ms == 0) event.ts_ms = now_ms();
+    history_.push_back(event);
+    while (history_.size() > kMaxHistory) history_.pop_front();
     if (queue_.size() >= kMaxQueue) {
       queue_.pop_front();
       dropped_.fetch_add(1);
@@ -49,6 +52,18 @@ void EventBus::shutdown() {
   }
   cv_.notify_all();
   if (worker_.joinable()) worker_.join();
+}
+
+std::vector<Event> EventBus::recent(uint64_t since_seq, size_t limit) const {
+  std::vector<Event> out;
+  if (limit == 0) return out;
+  std::lock_guard<std::mutex> lock(mu_);
+  for (const auto& event : history_) {
+    if (event.seq <= since_seq) continue;
+    out.push_back(event);
+    if (out.size() >= limit) break;
+  }
+  return out;
 }
 
 void EventBus::dispatch_loop() {
