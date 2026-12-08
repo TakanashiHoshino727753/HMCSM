@@ -1,6 +1,6 @@
 # HMCSM（MSM-Rebuild）架构树
 
-> 状态：架构定稿；M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）与 M2（WSS/TLS、配对与设备管理、多进程接管）已实现（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / Mod / 性能 / WatchDog / 远程 API / TLS / WSS / 配对 / 接管 / 测试）。
+> 状态：架构定稿；M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）、M2（WSS/TLS、配对与设备管理、多进程接管）已实现；M3 自动化进行中（已交付诊断与自动修复 doctor）（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / Mod / 性能 / WatchDog / 远程 API / TLS / WSS / 配对 / 接管 / 诊断 / 测试）。
 > 本文档只保留架构树、设计原则与总体架构；逐模块详细解释见 [module-reference.md](module-reference.md)。
 
 ---
@@ -186,7 +186,8 @@ HMCSM
   - 待补：protobuf 远程协议、mDNS 自动发现、mTLS（当前自签证书 + Bearer / 设备 token）、Android 远控端
 - **M3 自动化与生态**：Mod 依赖 / Auto Correction / WatchDog、AI、Plugin SDK、Proxy Group、Other Manager Adapters
   - 已完成（M1.5）：WatchDog 基础告警与自动重启策略
-  - 待补：Mod 依赖解析 / 更新、Auto Correction 规则与修复、AI、插件 SDK、代理群组
+  - 已完成（M3）：实例诊断与自动修复（`doctor`）——EULA、堆内存下限、遗留 PID 租约、重复 Mod id；只读扫描 + L2 审计修复 + `diagnostics.fixed` 事件；C ABI 与远程端点同步提供
+  - 待补：Mod 依赖解析 / 更新、在线 Auto Correction 规则、AI、插件 SDK、代理群组
 
 模块全部保留，只排实现顺序。
 

@@ -876,7 +876,15 @@ RemoteServer::Response RemoteServer::handle_api(
       if (action == "metrics" && method == "GET") {
         return ok(kernel_.instance_metrics(id));
       }
+      if (action == "doctor" && method == "GET") {
+        return ok(kernel_.instance_doctor(id));
+      }
       return method_not_allowed();
+    }
+    if (segments.size() == 6 && action == "doctor" && segments[5] == "fix") {
+      if (method != "POST" && method != "PUT") return method_not_allowed();
+      json::Value body = parse_body(request.body);
+      return ok(kernel_.instance_doctor_fix(id, body.get_string("rule")));
     }
     if (segments.size() == 6 && action == "metrics" &&
         segments[5] == "history") {

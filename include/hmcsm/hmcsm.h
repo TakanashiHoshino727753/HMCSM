@@ -138,6 +138,12 @@ HMCSM_API char* hmcsm_pairing_devices(hmcsm_kernel* kernel);
 HMCSM_API int hmcsm_pairing_revoke(hmcsm_kernel* kernel,
                                    const char* device_id);
 
+/* M3：实例诊断与自动修复（doctor）。scan 返回发现列表；fix 修复指定 rule，
+   rule 为空表示修复全部可修复项，返回 { applied, findings }。 */
+HMCSM_API char* hmcsm_instance_doctor(hmcsm_kernel* kernel, const char* id);
+HMCSM_API char* hmcsm_instance_doctor_fix(hmcsm_kernel* kernel, const char* id,
+                                          const char* rule);
+
 /* 事件订阅：返回非 0 句柄；0 表示失败。 */
 HMCSM_API uint64_t hmcsm_event_subscribe(hmcsm_kernel* kernel,
                                          hmcsm_event_cb callback,
