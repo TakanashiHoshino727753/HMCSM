@@ -24,6 +24,7 @@ RiskLevel Management::risk_of(const std::string& action) {
       action == "file.write" || action == "file.delete" ||
       action == "backup.create" || action == "mod.install" ||
       action == "mod.delete" || action == "mod.toggle" ||
+      action == "diagnostics.fix" ||
       action == "device.revoke") {
     return RiskLevel::L2;
   }

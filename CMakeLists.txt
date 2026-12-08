@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(hmcsm VERSION 0.3.0 LANGUAGES CXX)
+project(hmcsm VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,6 +37,7 @@ add_library(hmcsm_core STATIC
   src/core/java_manager.cpp
   src/core/job.cpp
   src/core/mod_manager.cpp
+  src/core/diagnostics.cpp
   src/core/performance.cpp
   src/core/watchdog.cpp
   src/core/tls_manager.cpp
@@ -88,6 +89,7 @@ add_executable(hmcsm_tests
   tests/test_ws.cpp
   tests/test_pairing.cpp
   tests/test_attach.cpp
+  tests/test_diagnostics.cpp
 )
 target_link_libraries(hmcsm_tests PRIVATE hmcsm_core hmcsm_c Threads::Threads)
 target_compile_options(hmcsm_tests PRIVATE -Wall -Wextra -Wpedantic)

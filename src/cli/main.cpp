@@ -35,10 +35,10 @@ const std::set<std::string> kValueOptions = {
     "mc-version", "build", "java-major", "os", "arch", "key", "content",
     "from", "idempotency-key", "priority", "major", "vendor", "filename",
     "kind", "limit", "body", "listen", "token", "webui", "remote",
-    "ttl", "cert"};
+    "ttl", "cert", "rule"};
 const std::set<std::string> kFlagOptions = {"json", "force", "autostart",
                                             "wait", "help", "no-static",
-                                            "qr", "tls"};
+                                            "qr", "tls", "fix"};
 
 struct Options {
   std::string data_dir;
@@ -169,7 +169,7 @@ using UniqueString = std::unique_ptr<char, StringDeleter>;
 
 void print_usage() {
   std::cout
-      << "HMCSM 0.3.0 - Minecraft server manager (M2: TLS/WSS, pairing, attach)\n\n"
+      << "HMCSM 0.4.0 - Minecraft server manager (M3: doctor, diagnostics & repair)\n\n"
       << "Usage:\n"
       << "  hmcsm [global options] <command> [arguments]\n\n"
       << "Global options:\n"
@@ -219,6 +219,7 @@ void print_usage() {
       << "  pair exchange CODE [--name NAME]\n"
       << "  pair devices | pair revoke DEVICE_ID\n"
       << "  device list\n"
+      << "  doctor ID [--fix] [--rule RULE]   实例诊断与自动修复\n"
       << "  serve [--listen 127.0.0.1:8765] [--token TOKEN] [--webui DIR]\n"
       << "        [--no-static] [--tls] [--cert FILE --key FILE]\n"
       << "  api METHOD PATH [--body JSON] [--remote URL] [--token TOKEN]\n\n"
@@ -1240,6 +1241,57 @@ int cmd_pair(hmcsm_kernel* kernel, const Options& options) {
   return fail(kernel, "unknown pair action: " + action);
 }
 
+int cmd_doctor(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 2) {
+    return fail(kernel, "doctor requires an instance ID");
+  }
+  const std::string& id = options.positional[1];
+  if (options.flags.count("fix") != 0) {
+    const auto rule_opt = options.values.find("rule");
+    const std::string rule =
+        rule_opt != options.values.end() ? rule_opt->second : std::string();
+    UniqueString text(
+        hmcsm_instance_doctor_fix(kernel, id.c_str(), rule.c_str()));
+    if (!text) return fail(kernel, "failed to apply diagnostics fix");
+    const auto value = hmcsm::json::Value::parse(text.get());
+    if (options.json) {
+      std::cout << value.dump() << '\n';
+      return 0;
+    }
+    const auto* applied = value.find("applied");
+    const size_t count =
+        applied != nullptr && applied->is_array() ? applied->as_array().size() : 0;
+    std::cout << "applied " << count << " fix(es)\n";
+    const auto* findings = value.find("findings");
+    if (findings != nullptr && findings->is_array()) {
+      for (const auto& item : findings->as_array()) {
+        std::cout << "  [remaining] " << item.get_string("rule") << ": "
+                  << item.get_string("message") << '\n';
+      }
+    }
+    return 0;
+  }
+
+  UniqueString text(hmcsm_instance_doctor(kernel, id.c_str()));
+  if (!text) return fail(kernel, "failed to scan instance");
+  const auto findings = hmcsm::json::Value::parse(text.get());
+  if (options.json) {
+    std::cout << findings.dump() << '\n';
+    return 0;
+  }
+  if (!findings.is_array() || findings.as_array().empty()) {
+    std::cout << "no issues found\n";
+    return 0;
+  }
+  for (const auto& item : findings.as_array()) {
+    std::cout << "[" << item.get_string("severity") << "] "
+              << item.get_string("rule") << ": " << item.get_string("message");
+    if (item.get_bool("fixable")) std::cout << " (fixable)";
+    std::cout << '\n';
+  }
+  return 0;
+}
+
 int cmd_serve(hmcsm_kernel* kernel, const Options& options) {
   hmcsm::json::Value spec = hmcsm::json::Value::object();
   const auto listen = options.values.find("listen");
@@ -1452,6 +1504,7 @@ int run(int argc, char** argv) {
   if (command == "watchdog") return cmd_watchdog(kernel, options);
   if (command == "pair") return cmd_pair(kernel, options);
   if (command == "device") return cmd_pairing_devices(kernel, options);
+  if (command == "doctor") return cmd_doctor(kernel, options);
   if (command == "serve") return cmd_serve(kernel, options);
 
   if (command == "logs") {

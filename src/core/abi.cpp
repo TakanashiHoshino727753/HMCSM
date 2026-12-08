@@ -498,6 +498,26 @@ char* hmcsm_instance_attach(hmcsm_kernel* kernel, const char* id) {
   });
 }
 
+char* hmcsm_instance_doctor(hmcsm_kernel* kernel, const char* id) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    return kernel->core->instance_doctor(id).dump();
+  });
+}
+
+char* hmcsm_instance_doctor_fix(hmcsm_kernel* kernel, const char* id,
+                                const char* rule) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || id[0] == '\0') {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument, "instance id is required");
+    }
+    const std::string rule_text = rule != nullptr ? std::string(rule) : "";
+    return kernel->core->instance_doctor_fix(id, rule_text).dump();
+  });
+}
+
 char* hmcsm_pairing_create(hmcsm_kernel* kernel, const char* device_name,
                            int ttl_seconds) {
   return string_result(kernel, [&] {

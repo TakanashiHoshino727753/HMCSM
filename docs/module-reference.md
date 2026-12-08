@@ -500,6 +500,8 @@
 - 规则目录：EULA、属性、端口、Java、缺失 / 错误 / 客户端 Mod、重复、冲突
 - 默认低风险自动执行，高风险走 Risk & Approval Engine
 
+**当前实现（M3）**：`Diagnostics` 模块提供本地诊断与自动修复。已落地规则：`eula_not_accepted`（写入 `eula=true`）、`memory_below_minimum`（提升至 1024 MB）、`stale_run_lock`（删除失效租约）、`duplicate_mod`（同 Mod id 保留最新版本，其余重命名为 `.jar.disabled`）。扫描只读；修复经 Management `diagnostics.fix`（L2）审计并发布 `diagnostics.fixed` 事件；CLI `doctor ID [--fix] [--rule RULE]`、C ABI `hmcsm_instance_doctor[_fix]`、远程 `GET/POST /api/v1/instances/{id}/doctor[/fix]`。属性 / 端口 / Java / 客户端 Mod 等更多规则与审批闸门待补。
+
 ### 5.3 Settings Editor
 
 - Schema Registry：全局 / 实例 / 模块 / UI

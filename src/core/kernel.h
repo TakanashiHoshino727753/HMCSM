@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/backup.h"
+#include "core/diagnostics.h"
 #include "core/download.h"
 #include "core/event_bus.h"
 #include "core/file_service.h"
@@ -104,6 +105,11 @@ class Kernel {
   // M2：多进程控制 —— 接管上一控制器进程留下的运行中实例。
   json::Value attach_instance(const std::string& id);
 
+  // M3：实例诊断与自动修复（doctor）。
+  json::Value instance_doctor(const std::string& id);
+  json::Value instance_doctor_fix(const std::string& id,
+                                  const std::string& rule);
+
   void shutdown();
 
  private:
@@ -131,6 +137,7 @@ class Kernel {
   JavaManager java_;
   JobCenter jobs_;
   ModManager mods_;
+  Diagnostics diagnostics_;
   PerformanceMonitor performance_;
   WatchDog watchdog_;
   TlsManager tls_;

@@ -29,6 +29,7 @@ Kernel::Kernel(std::string data_dir)
       java_(data_dir_, storage_, sources_, downloader_, logger_, bus_),
       jobs_(storage_, logger_, bus_),
       mods_(registry_, management_, downloader_, logger_, bus_),
+      diagnostics_(registry_, management_, logger_, bus_, data_dir_),
       performance_(data_dir_, registry_, logger_, bus_, 2000, false),
       watchdog_(data_dir_, registry_, performance_, logger_, bus_,
                 [this](const std::string& id) { return watchdog_restart(id); },
@@ -735,6 +736,16 @@ json::Value Kernel::attach_instance(const std::string& id) {
   storage_.audit("local", "instance.attach", id, "ok",
                  "pid=" + std::to_string(info->pid));
   return registry_.require(id).to_json();
+}
+
+json::Value Kernel::instance_doctor(const std::string& id) {
+  return diagnostics_.scan(id);
+}
+
+json::Value Kernel::instance_doctor_fix(const std::string& id,
+                                        const std::string& rule) {
+  std::lock_guard<std::mutex> lifecycle(lifecycle_mu_);
+  return diagnostics_.apply(id, rule);
 }
 
 json::Value Kernel::pairing_create(const std::string& device_name,
