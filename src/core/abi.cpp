@@ -378,6 +378,29 @@ char* hmcsm_java_list(hmcsm_kernel* kernel) {
                        [&] { return kernel->core->java_list().dump(); });
 }
 
+char* hmcsm_instance_player_list(hmcsm_kernel* kernel, const char* id,
+                                 const char* category) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || category == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and category are required");
+    }
+    return kernel->core->player_list(id, category).dump();
+  });
+}
+
+char* hmcsm_instance_player_update(hmcsm_kernel* kernel, const char* id,
+                                   const char* update_json) {
+  return string_result(kernel, [&] {
+    if (id == nullptr || update_json == nullptr) {
+      throw hmcsm::Error(hmcsm::kErrInvalidArgument,
+                         "instance id and update spec are required");
+    }
+    const hmcsm::json::Value spec = hmcsm::json::Value::parse(update_json);
+    return kernel->core->player_update(id, spec).dump();
+  });
+}
+
 char* hmcsm_instance_mods(hmcsm_kernel* kernel, const char* id) {
   return string_result(kernel, [&] {
     if (id == nullptr) {

@@ -879,7 +879,26 @@ RemoteServer::Response RemoteServer::handle_api(
       if (action == "doctor" && method == "GET") {
         return ok(kernel_.instance_doctor(id));
       }
+      if (action == "players") {
+        if (method == "GET") {
+          json::Value value = json::Value::object();
+          const char* cats[] = {"whitelist", "ops", "banned_players",
+                                "banned_ips", "usercache"};
+          for (const char* cat : cats) {
+            value.set(cat, kernel_.player_list(id, cat));
+          }
+          return ok(value);
+        }
+        if (method == "POST" || method == "PUT") {
+          return ok(kernel_.player_update(id, parse_body(request.body)));
+        }
+        return method_not_allowed();
+      }
       return method_not_allowed();
+    }
+    if (segments.size() == 6 && action == "players") {
+      if (method != "GET") return method_not_allowed();
+      return ok(kernel_.player_list(id, segments[5]));
     }
     if (segments.size() == 6 && action == "doctor" && segments[5] == "fix") {
       if (method != "POST" && method != "PUT") return method_not_allowed();

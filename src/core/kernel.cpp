@@ -29,6 +29,7 @@ Kernel::Kernel(std::string data_dir)
       java_(data_dir_, storage_, sources_, downloader_, logger_, bus_),
       jobs_(storage_, logger_, bus_),
       mods_(registry_, management_, downloader_, logger_, bus_),
+      players_(registry_, management_, logger_, bus_),
       diagnostics_(registry_, management_, logger_, bus_, data_dir_),
       performance_(data_dir_, registry_, logger_, bus_, 2000, false),
       watchdog_(data_dir_, registry_, performance_, logger_, bus_,
@@ -517,6 +518,16 @@ json::Value Kernel::java_install(const json::Value& spec) {
 }
 
 json::Value Kernel::java_list() { return java_.list(); }
+
+json::Value Kernel::player_list(const std::string& id,
+                                const std::string& category) {
+  return players_.list(id, category);
+}
+
+json::Value Kernel::player_update(const std::string& id,
+                                  const json::Value& spec) {
+  return players_.update(id, spec);
+}
 
 json::Value Kernel::mod_list(const std::string& id) { return mods_.list(id); }
 

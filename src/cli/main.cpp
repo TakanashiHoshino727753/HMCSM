@@ -35,7 +35,7 @@ const std::set<std::string> kValueOptions = {
     "mc-version", "build", "java-major", "os", "arch", "key", "content",
     "from", "idempotency-key", "priority", "major", "vendor", "filename",
     "kind", "limit", "body", "listen", "token", "webui", "remote",
-    "ttl", "cert", "rule"};
+    "ttl", "cert", "rule", "level", "reason", "expires"};
 const std::set<std::string> kFlagOptions = {"json", "force", "autostart",
                                             "wait", "help", "no-static",
                                             "qr", "tls", "fix"};
@@ -212,6 +212,11 @@ void print_usage() {
       << "  mod enable ID FILE\n"
       << "  mod disable ID FILE\n"
       << "  mod delete ID FILE\n"
+      << "  player whitelist ID [add UUID NAME | remove UUID]\n"
+      << "  player ops ID [add UUID NAME [--level N] | remove UUID]\n"
+      << "  player bans ID [add UUID NAME [--reason R] [--expires E] | remove UUID]\n"
+      << "  player ipbans ID [add IP [--reason R] [--expires E] | remove IP]\n"
+      << "  player cache ID   查看 usercache（只读）\n"
       << "  perf show ID | perf history ID [--limit N] | perf system\n"
       << "  watchdog status | watchdog get\n"
       << "  watchdog set --body JSON\n\n"
@@ -841,6 +846,165 @@ void print_metrics_human(const hmcsm::json::Value& value) {
             << "uptime_s: " << sample->get_int("uptime_sec") << '\n'
             << "tps_1m:   " << number_or(tps, "tps_1m", -1) << '\n'
             << "mspt_1m:  " << number_or(tps, "mspt_1m", -1) << '\n';
+}
+
+int cmd_player(hmcsm_kernel* kernel, const Options& options) {
+  if (options.positional.size() < 3) {
+    return fail(kernel,
+                "player requires a category (whitelist|ops|bans|ipbans|cache) "
+                "and an instance ID");
+  }
+  const std::string& category = options.positional[1];
+  const std::string& id = options.positional[2];
+
+  static const std::map<std::string, std::string> cat_map = {
+      {"whitelist", "whitelist"},
+      {"ops", "ops"},
+      {"bans", "banned_players"},
+      {"ipbans", "banned_ips"},
+      {"cache", "usercache"},
+  };
+  const auto cat_it = cat_map.find(category);
+  if (cat_it == cat_map.end()) {
+    return fail(kernel, "unknown player category: " + category);
+  }
+  const std::string cat = cat_it->second;
+
+  const bool has_sub = options.positional.size() >= 4;
+  const std::string sub = has_sub ? options.positional[3] : "";
+
+  if (sub.empty()) {
+    UniqueString text(
+        hmcsm_instance_player_list(kernel, id.c_str(), cat.c_str()));
+    if (!text) return fail(kernel, "failed to read " + category);
+    if (options.json) {
+      std::cout << text.get() << '\n';
+      return 0;
+    }
+    const auto list = hmcsm::json::Value::parse(text.get());
+    if (list.as_array().empty()) {
+      std::cout << "no entries\n";
+      return 0;
+    }
+    if (category == "whitelist" || category == "ops") {
+      std::cout << std::left << std::setw(38) << "UUID" << std::setw(20)
+                << "NAME";
+      if (category == "ops") std::cout << std::setw(7) << "LEVEL";
+      std::cout << '\n';
+      for (const auto& e : list.as_array()) {
+        std::cout << std::left << std::setw(38) << e.get_string("uuid")
+                  << std::setw(20) << e.get_string("name");
+        if (category == "ops") {
+          std::cout << std::setw(7) << e.get_int("level", 4);
+        }
+        std::cout << '\n';
+      }
+      return 0;
+    }
+    if (category == "bans") {
+      std::cout << std::left << std::setw(38) << "UUID" << std::setw(18)
+                << "NAME" << std::setw(24) << "EXPIRES" << "REASON\n";
+      for (const auto& e : list.as_array()) {
+        std::cout << std::left << std::setw(38) << e.get_string("uuid")
+                  << std::setw(18) << e.get_string("name") << std::setw(24)
+                  << e.get_string("expires") << e.get_string("reason") << '\n';
+      }
+      return 0;
+    }
+    if (category == "ipbans") {
+      std::cout << std::left << std::setw(20) << "IP" << std::setw(24)
+                << "EXPIRES" << "REASON\n";
+      for (const auto& e : list.as_array()) {
+        std::cout << std::left << std::setw(20) << e.get_string("ip")
+                  << std::setw(24) << e.get_string("expires")
+                  << e.get_string("reason") << '\n';
+      }
+      return 0;
+    }
+    std::cout << std::left << std::setw(38) << "UUID" << std::setw(20)
+              << "NAME" << "EXPIRES\n";
+    for (const auto& e : list.as_array()) {
+      std::cout << std::left << std::setw(38) << e.get_string("uuid")
+                << std::setw(20) << e.get_string("name")
+                << e.get_string("expiresOn") << '\n';
+    }
+    return 0;
+  }
+
+  if (category == "cache") {
+    return fail(kernel, "cache is read-only");
+  }
+  if (sub != "add" && sub != "remove") {
+    return fail(kernel, "player " + category + " supports add|remove");
+  }
+
+  hmcsm::json::Value spec = hmcsm::json::Value::object();
+  if (sub == "add") {
+    const size_t need = category == "ipbans" ? 5 : 6;
+    if (options.positional.size() < need) {
+      return fail(kernel,
+                  "player " + category +
+                      " add requires the identifier and a player name");
+    }
+    if (category == "whitelist") {
+      spec.set("action", hmcsm::json::Value("whitelist_add"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+      spec.set("name", hmcsm::json::Value(options.positional[5]));
+    } else if (category == "ops") {
+      spec.set("action", hmcsm::json::Value("op_add"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+      spec.set("name", hmcsm::json::Value(options.positional[5]));
+      const auto lv = options.values.find("level");
+      if (lv != options.values.end()) {
+        spec.set("level", hmcsm::json::Value(
+                              static_cast<int64_t>(parse_int(lv->second, "level"))));
+      }
+    } else if (category == "bans") {
+      spec.set("action", hmcsm::json::Value("ban_player"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+      spec.set("name", hmcsm::json::Value(options.positional[5]));
+    } else if (category == "ipbans") {
+      spec.set("action", hmcsm::json::Value("ban_ip"));
+      spec.set("ip", hmcsm::json::Value(options.positional[4]));
+    }
+    const auto reason = options.values.find("reason");
+    if (reason != options.values.end()) {
+      spec.set("reason", hmcsm::json::Value(reason->second));
+    }
+    const auto expires = options.values.find("expires");
+    if (expires != options.values.end()) {
+      spec.set("expires", hmcsm::json::Value(expires->second));
+    }
+  } else {
+    if (options.positional.size() < 5) {
+      return fail(kernel, "player " + category + " remove requires an identifier");
+    }
+    if (category == "whitelist") {
+      spec.set("action", hmcsm::json::Value("whitelist_remove"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+    } else if (category == "ops") {
+      spec.set("action", hmcsm::json::Value("op_remove"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+    } else if (category == "bans") {
+      spec.set("action", hmcsm::json::Value("unban_player"));
+      spec.set("uuid", hmcsm::json::Value(options.positional[4]));
+    } else if (category == "ipbans") {
+      spec.set("action", hmcsm::json::Value("unban_ip"));
+      spec.set("ip", hmcsm::json::Value(options.positional[4]));
+    }
+  }
+
+  UniqueString text(
+      hmcsm_instance_player_update(kernel, id.c_str(), spec.dump().c_str()));
+  if (!text) return fail(kernel, "failed to update " + category);
+  if (options.json) {
+    std::cout << text.get() << '\n';
+    return 0;
+  }
+  const auto list = hmcsm::json::Value::parse(text.get());
+  std::cout << "ok - " << category << " now has " << list.as_array().size()
+            << " entries\n";
+  return 0;
 }
 
 int cmd_mod(hmcsm_kernel* kernel, const Options& options) {
@@ -1500,6 +1664,7 @@ int run(int argc, char** argv) {
   if (command == "java") return cmd_java(kernel, options);
   if (command == "job") return cmd_job(kernel, options);
   if (command == "mod") return cmd_mod(kernel, options);
+  if (command == "player") return cmd_player(kernel, options);
   if (command == "perf") return cmd_perf(kernel, options);
   if (command == "watchdog") return cmd_watchdog(kernel, options);
   if (command == "pair") return cmd_pair(kernel, options);

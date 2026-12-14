@@ -100,6 +100,16 @@ HMCSM_API char* hmcsm_java_install(hmcsm_kernel* kernel,
                                    const char* spec_json);
 HMCSM_API char* hmcsm_java_list(hmcsm_kernel* kernel);
 
+/* M1：玩家管理（白名单 / OP / 封禁 / 封禁 IP / 用户缓存）。
+   category: whitelist | ops | banned_players | banned_ips | usercache
+   update_json 必须含 action，取值见 PlayerManager::update。 */
+HMCSM_API char* hmcsm_instance_player_list(hmcsm_kernel* kernel,
+                                           const char* id,
+                                           const char* category);
+HMCSM_API char* hmcsm_instance_player_update(hmcsm_kernel* kernel,
+                                             const char* id,
+                                             const char* update_json);
+
 /* M1.5：Mod / 插件、性能监控与 WatchDog。 */
 HMCSM_API char* hmcsm_instance_mods(hmcsm_kernel* kernel, const char* id);
 HMCSM_API char* hmcsm_instance_mod_install(hmcsm_kernel* kernel,

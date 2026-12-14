@@ -18,7 +18,7 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
 ## 目前进行程度
 
 - **架构阶段**：已定稿
-- **代码实现**：M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）、M2（WSS/TLS、配对与设备管理、多进程接管）已完成；M3 自动化进行中（已交付诊断与自动修复 doctor）
+- **代码实现**：M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）、M2（WSS/TLS、配对与设备管理、多进程接管）已完成；M3 自动化进行中（已交付诊断与自动修复 doctor）；玩家管理（白名单 / OP / 封禁 / 封禁 IP / usercache）已完成
 - **已完成**
   - C++20 内核：实例注册表、状态机、SQLite WAL 持久化、结构化日志、进程内事件总线（带事件热回放）
   - 进程监督：启动、优雅停止、强杀、退出码回收、崩溃识别、控制台输出捕获与 stdin 写入
@@ -38,13 +38,14 @@ HMCSM 是一套面向 Minecraft Java 版服务端的多端管理器：本机单�
   - 配对与设备管理（M2）：一次性配对码（默认 600s，去歧义字符集）兑换设备 Token（仅展示一次、SHA-256 哈希存储）、设备信任列表与吊销；CLI `pair create/exchange/devices/revoke`，WSS 客户端可用设备 Token 连接
   - 多进程接管（M2）：`<data>/run/<id>.lock` PID 租约（含 `/proc` starttime 防 PID 复用）、控制器重启后 `reconcile` 自动接管存活实例、`instance attach` / C ABI 显式接管上一控制器留下的运行中实例
   - 诊断与自动修复（M3）：`hmcsm doctor ID [--fix] [--rule RULE]` 本地扫描并修复常见问题——未接受 EULA、堆内存低于下限、遗留 PID 租约、重复 Mod id（保留最新版本）；扫描只读，修复经 L2 审计并发布 `diagnostics.fixed` 事件；C ABI 与远程 `/api/v1/instances/{id}/doctor[/fix]` 同步提供
-  - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝（`device.revoke`、`instance.attach`、`diagnostics.fix` 为 L2）
+  - 玩家管理：读写实例根目录下的 `whitelist.json` / `ops.json` / `banned-players.json` / `banned-ips.json`（`usercache.json` 只读），Path Guard 防路径逃逸、原子写入；CLI `player whitelist|ops|bans|ipbans|cache`、C ABI 与远程 `/api/v1/instances/{id}/players` 同步提供；写入经 L2 审计（`level` 校验 0–4，`expires` 默认 `forever`，时间戳兼容 Minecraft 格式）
+  - 最小 Management：L0-L2 自动执行并审计，L3 / L4 在审批链完成前直接拒绝（`device.revoke`、`instance.attach`、`diagnostics.fix`、`player.*` 为 L2）
   - WebUI：React + TypeScript + Vite 工程骨架，可构建、可预览
-  - 测试：59 个单元 / 集成测试，覆盖真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复、Java 安全解压、Mod 解析与安装、性能采样、WatchDog 决策、远程 API 鉴权与实例流程、TLS 握手、WSS 升级 / 帧 / 事件推送、配对生命周期、进程接管与租约校验、诊断扫描与自动修复
+  - 测试：63 个单元 / 集成测试，覆盖真实进程启停、崩溃识别、stdin 控制台、下载校验、配置 / 文件 / 备份、Job 恢复、Java 安全解压、Mod 解析与安装、性能采样、WatchDog 决策、远程 API 鉴权与实例流程、TLS 握手、WSS 升级 / 帧 / 事件推送、配对生命周期、进程接管与租约校验、诊断扫描与自动修复、玩家管理白名单 / OP / 封禁 / IP 封禁读写与校验
 - **尚未开始 / 待补**
   - protobuf 远程协议、mDNS 自动发现、mTLS（当前为自签证书 + Bearer / 设备 token，首次连接需核验证书指纹）
   - Flutter 桌面 / Android GUI（当前环境未提供 Flutter SDK）
-  - Mod 依赖解析 / 更新检查（Modrinth / CurseForge）、在线 Auto Correction 规则、世界与玩家管理、AI、插件 SDK、代理群组
+  - Mod 依赖解析 / 更新检查（Modrinth / CurseForge）、在线 Auto Correction 规则、世界管理、AI、插件 SDK、代理群组
   - 审批 UI、增量 / 差异备份、S3 / NAS 存储、下载 Range 续传与 ZIP64
 
 > M1 / M1.5 的备份为 ZIP32 本地全量快照（单包上限 4 GiB）；运行中实例的备份要求该实例由当前内核进程托管。Java 运行时安装当前处理 Adoptium tar.gz（Linux / macOS），Windows zip 尚未接入。CLI 的 `instance start` 仍是前台运行模式；远程控制请使用 `hmcsm serve` 常驻进程配合 `hmcsm api`。`serve --tls` 提供 TLS/WSS，但证书为自签，跨机首次连接请核验 `<data>/certs/server.crt` 的 SHA-256 指纹；在完成 mTLS / 证书轮换前，请勿直接暴露到公网。
@@ -163,6 +164,9 @@ cd webui && npm install && npm run build
 | GET | `/api/v1/events?since=<seq>&limit=100` | 事件热回放 |
 | GET | `/api/v1/instances/{id}/doctor` | 诊断扫描（发现列表） |
 | POST | `/api/v1/instances/{id}/doctor/fix` | 自动修复（`{"rule":...}` 可空表示全部） |
+| GET | `/api/v1/instances/{id}/players` | 玩家管理汇总（白名单 / OP / 封禁 / 封禁 IP / usercache） |
+| GET | `/api/v1/instances/{id}/players/{category}` | 单类玩家列表（`whitelist`\|`ops`\|`banned_players`\|`banned_ips`\|`usercache`） |
+| POST/PUT | `/api/v1/instances/{id}/players` | 玩家写入（`{"action":...}`，L2 审计） |
 | GET | `/api/v1/ws?token=<token>` | WSS 升级：文本帧 RPC（`{id,method,path,body}` → `{id,status,body}`）+ 事件主动推送；支持 Bearer / 设备 Token |
 
 > HTTP JSON 与 WSS 共享同一端口；`serve --tls` 可开启 TLS（自签证书，首次连接请核验指纹）。鉴权除 Bearer / `X-API-Token` 外，WSS 也接受配对得到的设备 Token。protobuf、mDNS 与 mTLS 仍在后续实现。
@@ -173,11 +177,11 @@ cd webui && npm install && npm run build
 |---|---|---|
 | `docs/architecture-tree.md` | 已完成 | 架构树、设计原则、总体架构、模块索引、实现路线 |
 | `docs/module-reference.md` | 已完成 | 逐模块详细说明（含各级节点与叶子模块）、数据模型、协议、存储、安全、部署 |
-| `include/hmcsm/hmcsm.h` | M0–M3 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API、配对、多进程接管、诊断修复 |
-| `include/hmcsm/version.h` | M3 | 版本宏（当前 0.4.0） |
-| `src/core/` | M0–M3 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、Mod、Performance、WatchDog、Remote、TLS Manager、WS Transport、Pairing、Run Lock、Diagnostics、C ABI |
-| `src/cli/` | M0–M3 | 本地 CLI 与远程 `api` 客户端；`serve --tls`、`pair`、`instance attach`、`doctor`；本地能力仅通过 C ABI 访问内核 |
-| `tests/` | M0–M3 | JSON、事件、注册表、C ABI、Job、下载、源解析、配置、文件、备份、Java、Mod、性能、WatchDog、远程 API、TLS、WSS、配对、进程接管、诊断修复测试（59 个） |
+| `include/hmcsm/hmcsm.h` | M0–M3 | 稳定 C ABI v1：实例、日志、控制台、事件、Job、下载、配置、文件、备份、Mod、性能、WatchDog、远程 API、配对、多进程接管、诊断修复、玩家管理 |
+| `include/hmcsm/version.h` | M3 | 版本宏（当前 0.5.0） |
+| `src/core/` | M0–M3 | 内核实现：Kernel、Registry、Storage、Event Bus、Process Supervisor、Logging、JSON、Job Center、Download、Source、Java Manager、Management、Settings、File、Backup、Mod、Performance、WatchDog、Remote、TLS Manager、WS Transport、Pairing、Run Lock、Diagnostics、Player、C ABI |
+| `src/cli/` | M0–M3 | 本地 CLI 与远程 `api` 客户端；`serve --tls`、`pair`、`instance attach`、`doctor`、`player`；本地能力仅通过 C ABI 访问内核 |
+| `tests/` | M0–M3 | JSON、事件、注册表、C ABI、Job、下载、源解析、配置、文件、备份、Java、Mod、性能、WatchDog、远程 API、TLS、WSS、配对、进程接管、诊断修复、玩家管理测试（63 个） |
 | `webui/` | M0 骨架 | React + TypeScript + Vite WebUI；远程 API 尚未接入 |
 | `gui/` | 规划中 | Flutter 桌面 GUI 与 Android 远控端 |
 | `protocol/` | 规划中 | protobuf schema、C ABI 头文件与代码生成 |

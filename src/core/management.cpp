@@ -24,6 +24,10 @@ RiskLevel Management::risk_of(const std::string& action) {
       action == "file.write" || action == "file.delete" ||
       action == "backup.create" || action == "mod.install" ||
       action == "mod.delete" || action == "mod.toggle" ||
+      action == "player.whitelist_add" || action == "player.whitelist_remove" ||
+      action == "player.op_add" || action == "player.op_remove" ||
+      action == "player.ban" || action == "player.unban" ||
+      action == "player.ban_ip" || action == "player.unban_ip" ||
       action == "diagnostics.fix" ||
       action == "device.revoke") {
     return RiskLevel::L2;

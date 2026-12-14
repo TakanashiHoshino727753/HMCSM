@@ -37,6 +37,7 @@ add_library(hmcsm_core STATIC
   src/core/java_manager.cpp
   src/core/job.cpp
   src/core/mod_manager.cpp
+  src/core/player_manager.cpp
   src/core/diagnostics.cpp
   src/core/performance.cpp
   src/core/watchdog.cpp
@@ -82,6 +83,7 @@ add_executable(hmcsm_tests
   tests/test_backup.cpp
   tests/test_java.cpp
   tests/test_mod_manager.cpp
+  tests/test_player_manager.cpp
   tests/test_performance.cpp
   tests/test_watchdog.cpp
   tests/test_remote.cpp

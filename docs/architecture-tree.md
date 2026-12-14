@@ -1,6 +1,6 @@
 # HMCSM（MSM-Rebuild）架构树
 
-> 状态：架构定稿；M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）、M2（WSS/TLS、配对与设备管理、多进程接管）已实现；M3 自动化进行中（已交付诊断与自动修复 doctor）（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / Mod / 性能 / WatchDog / 远程 API / TLS / WSS / 配对 / 接管 / 诊断 / 测试）。
+> 状态：架构定稿；M0 骨架、M1 单机核心、M1.5（Mod/插件、性能监控、WatchDog）、M2（WSS/TLS、配对与设备管理、多进程接管）已实现；M3 自动化进行中（已交付诊断与自动修复 doctor）；玩家管理（白名单 / OP / 封禁 / 封禁 IP / usercache）已实现（C++ 内核 / C ABI / SQLite / CLI / 事件 / Job / 下载 / 配置 / 文件 / 备份 / Mod / 性能 / WatchDog / 远程 API / TLS / WSS / 配对 / 接管 / 诊断 / 玩家 / 测试）。
 > 本文档只保留架构树、设计原则与总体架构；逐模块详细解释见 [module-reference.md](module-reference.md)。
 
 ---
@@ -180,7 +180,8 @@ HMCSM
 - **M1 单机可用**：Download / Server Creation / 启停 / 控制台 / 配置 / 文件 / 备份 + 权限 / 审批
   - 已完成：Job Center、Download Manager、PaperMC Fill v3 / Adoptium 源适配器、从源创建实例、Java 运行时安装与自动选择、控制台 stdin、`server.properties` 编辑、Path Guard 文件服务、本地全量备份与清单、L0-L2 自动审计 / L3-L4 阻断
   - 已完成（M1.5）：Mod / 插件发现与元数据解析、URL 安装、启停 / 删除；性能采集与 TPS / MSPT 解析；WatchDog 崩溃循环、低 TPS、控制台静默与可选自动重启
-  - 待补：世界 / 玩家、审批 UI、增量备份、Range 续传
+  - 已完成：玩家管理——读写实例根目录 `whitelist.json` / `ops.json` / `banned-players.json` / `banned-ips.json`（`usercache.json` 只读），Path Guard 防路径逃逸 + 原子写入；CLI `player`、C ABI、远程 `/api/v1/instances/{id}/players` 同步提供；写入经 L2 审计（`level` 0–4 校验、`expires` 默认 `forever`、Minecraft 兼容时间戳）
+  - 待补：世界、审批 UI、增量备份、Range 续传
 - **M2 多实例与远程**：Instance & Group Registry、Job Center、WSS / TLS / 配对、Android / WebUI、Performance Monitor
   - 已完成：本地 HTTP JSON 远程 API、Bearer Token、事件热回放、WebUI 静态托管、`serve` 常驻控制进程与 `api` 多进程控制客户端；TLS（自签 ECDSA 证书，`serve --tls`）、WSS 端口复用（`/api/v1/ws` 请求 / 响应 + 事件推送）、设备 Token 鉴权；配对（一次性配对码 → 设备 Token，信任列表与吊销）；多进程接管（`<data>/run/<id>.lock` PID 租约含 starttime 防复用、重启 reconcile 自动接管、`instance attach` 显式接管）
   - 待补：protobuf 远程协议、mDNS 自动发现、mTLS（当前自签证书 + Bearer / 设备 token）、Android 远控端

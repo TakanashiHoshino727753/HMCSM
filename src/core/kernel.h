@@ -20,6 +20,7 @@
 #include "core/mod_manager.h"
 #include "core/performance.h"
 #include "core/pairing.h"
+#include "core/player_manager.h"
 #include "core/process_supervisor.h"
 #include "core/remote_server.h"
 #include "core/run_lock.h"
@@ -74,6 +75,9 @@ class Kernel {
   json::Value list_backups(const std::string& id);
   json::Value java_install(const json::Value& spec);
   json::Value java_list();
+  // M1：玩家管理（白名单 / OP / 封禁 / 封禁 IP / 用户缓存）。
+  json::Value player_list(const std::string& id, const std::string& category);
+  json::Value player_update(const std::string& id, const json::Value& spec);
 
   // M1.5：Mod / 插件、性能监控与 WatchDog。
   json::Value mod_list(const std::string& id);
@@ -137,6 +141,7 @@ class Kernel {
   JavaManager java_;
   JobCenter jobs_;
   ModManager mods_;
+  PlayerManager players_;
   Diagnostics diagnostics_;
   PerformanceMonitor performance_;
   WatchDog watchdog_;
